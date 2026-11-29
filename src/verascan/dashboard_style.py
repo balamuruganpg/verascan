@@ -56,7 +56,10 @@ def match_table_html(rows: list[dict[str, Any]]) -> str:
     body: list[str] = []
     for row in rows:
         score = float(row["score"])
-        bar = round(max(0, min(1, score)) * 100)
+        clamped = max(0.0, min(1.0, score))
+        # A score below 1 must stay visibly short of a full bar. Rounding
+        # 0.995 and 0.9999 both land on 100, next to labels that are not 1.
+        bar = 100 if clamped >= 1.0 else min(99, round(clamped * 100))
         evaluation, training = int(row["eval_index"]), int(row["train_index"])
         cells = {
             key: html.escape(str(row[key]))

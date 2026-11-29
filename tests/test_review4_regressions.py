@@ -176,9 +176,9 @@ def test_one_edited_word_in_a_contained_passage_stays_above_the_default_threshol
                 assert matches[0].score < 0.9999
 
     long_shared = _pad(300) + " " + shared
-    assert find_semantic_matches([long_shared], [shared], show_progress=False)[0].score == pytest.approx(
-        0.9999
-    )
+    assert find_semantic_matches([long_shared], [shared], show_progress=False)[
+        0
+    ].score == pytest.approx(0.9999)
     edited_shared = find_semantic_matches([long_shared], [shared_typo], show_progress=False)
     assert len(edited_shared) == 1
     assert edited_shared[0].score >= 0.85
@@ -232,9 +232,7 @@ def test_contained_passage_stays_below_one_when_the_threshold_exceeds_the_cap(
 
 def test_capped_shared_gram_is_not_reported_as_zero_residual(tmp_path: Path) -> None:
     shared = " ".join(f"uniquegram{index}" for index in range(13))
-    rows = [
-        shared + " " + " ".join(f"pad{row}-{index}" for index in range(8)) for row in range(15)
-    ]
+    rows = [shared + " " + " ".join(f"pad{row}-{index}" for index in range(8)) for row in range(15)]
     source = _jsonl(tmp_path / "capped.jsonl", rows)
     for methods in ("ngram", "exact,ngram", "ngram,fuzzy", "fuzzy"):
         result = runner.invoke(
@@ -259,8 +257,12 @@ def test_capped_shared_gram_is_not_reported_as_zero_residual(tmp_path: Path) -> 
     train, evaluation = verascan.split(
         rows, eval_size=5, methods=["ngram"], seed=1, show_progress=False
     )
-    assert verascan.check(train, evaluation, methods=["ngram"], show_progress=False).total_matches == 0
-    assert verascan.check(train, evaluation, methods=["exact"], show_progress=False).total_matches == 0
+    assert (
+        verascan.check(train, evaluation, methods=["ngram"], show_progress=False).total_matches == 0
+    )
+    assert (
+        verascan.check(train, evaluation, methods=["exact"], show_progress=False).total_matches == 0
+    )
 
     cleared = runner.invoke(
         app,
@@ -365,13 +367,13 @@ def test_cosine_just_below_one_is_not_stored_as_perfect(
     encode_holder = {"score": 0.999991}
 
     def directed(texts: list[str]) -> np.ndarray:
-        rows = [
-            [encode_holder["score"], 0.0] if text == "query" else [1.0, 0.0] for text in texts
-        ]
+        rows = [[encode_holder["score"], 0.0] if text == "query" else [1.0, 0.0] for text in texts]
         return np.asarray(rows, dtype=np.float32)
 
     semantic_stub["encode"] = directed
-    report = verascan.check(["doc"], ["query"], methods=["semantic"], threshold=0.85, show_progress=False)
+    report = verascan.check(
+        ["doc"], ["query"], methods=["semantic"], threshold=0.85, show_progress=False
+    )
     assert report.matches[0].score == pytest.approx(0.9999)
     assert report.matches[0].score < 1.0
     html_path = tmp_path / "near-one.html"
@@ -381,7 +383,9 @@ def test_cosine_just_below_one_is_not_stored_as_perfect(
     assert "Score: 0.9999" in html
 
     encode_holder["score"] = 0.99996
-    held = verascan.check(["doc"], ["query"], methods=["semantic"], threshold=0.85, show_progress=False)
+    held = verascan.check(
+        ["doc"], ["query"], methods=["semantic"], threshold=0.85, show_progress=False
+    )
     assert held.matches[0].score == pytest.approx(0.9999)
     assert stored_similarity(0.999991, 0.85) == pytest.approx(0.9999)
     assert stored_similarity(0.999991, 0.85) < 1.0

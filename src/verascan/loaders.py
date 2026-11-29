@@ -57,17 +57,14 @@ def _load_csv(path: str, column: str) -> pd.DataFrame:
         fieldnames = list(reader.fieldnames or [])
         if column not in fieldnames:
             raise KeyError(
-                f"Column '{column}' not found in CSV file '{path}'. "
-                f"Available columns: {fieldnames}"
+                f"Column '{column}' not found in CSV file '{path}'. Available columns: {fieldnames}"
             )
         rows: list[dict[str, str]] = []
         for row in reader:
             # A blank line has no fields. An intentional empty cell is "".
             if all(value is None for value in row.values()):
                 continue
-            rows.append(
-                {name: "" if row.get(name) is None else row[name] for name in fieldnames}
-            )
+            rows.append({name: "" if row.get(name) is None else row[name] for name in fieldnames})
     return pd.DataFrame(rows, columns=fieldnames)
 
 

@@ -267,10 +267,10 @@ verascan check --train train.jsonl --eval eval.jsonl --fail-above 0.01
 
 | Method | Detects | Optional dependency |
 | --- | --- | --- |
-| `exact` | Normalized verbatim duplicates, including copies that differ by invisible characters or Cyrillic lookalike letters. | Core installation. |
-| `ngram` | Shared word passages; 13-word grams by default. Grams that appear in too many training rows are dropped, and a split says so when that is why overlap remains. | Core installation. |
-| `fuzzy` | Near-duplicates using MinHash Jaccard estimates, with the same invisible-character and homoglyph folding as exact. | Core installation. |
-| `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. A contained passage scores below 1. A score of 1.0 means the passages agree. | `semantic` extra. |
+| `exact` | Normalized verbatim duplicates. Invisible characters, unusual spaces, and confusable letters fold, including when one format character is both a space and a mark inside a word. | Core installation. |
+| `ngram` | Shared word passages after that same fold. 13-word grams by default. Grams that appear in too many training rows are dropped, and an incomplete overlap stays below 1. An n-gram split names a short near-copy and a capped gram it cannot score. | Core installation. |
+| `fuzzy` | Near-duplicates using MinHash Jaccard estimates, with the same folding as exact. | Core installation. |
+| `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. One word is not a contained passage. A verbatim passage inside a longer document scores 0.9999. One inserted, substituted, or swapped word, an interior deletion, and a passage split into pieces of at least two words stay at or above the threshold up to that cap. A score of 1.0 means the passages agree. | `semantic` extra. |
 
 For offline benchmark examples, `verascan audit --synthetic` uses small synthetic
 stand-ins. It does not measure contamination against the actual public benchmarks.
@@ -345,12 +345,15 @@ Each `MatchRecord` has `eval_index`, `train_index`, `eval_text`, `train_text`,
 - **Similarity is evidence to review.** Scores are method-specific: exact matches
   score `1.0`; fuzzy matching uses Jaccard similarity; semantic matching uses
   cosine similarity. A semantic score of `1.0` means the compared passages agree.
-  A verbatim passage inside a longer document stays below 1. They are not
-  probabilities of training-data exposure.
+  A verbatim passage inside a longer document scores `0.9999`. The printed match
+  label is never below the stored score. They are not probabilities of
+  training-data exposure.
 - **A clean report has a scope.** It applies to the supplied examples, methods,
   model and threshold. It does not prove that a larger corpus has no leakage.
 - **Short text changes detection behavior.** Word n-gram matching needs at least
-  `ngram_n` words; the fuzzy engine falls back to exact matching on very short text.
+  `ngram_n` words. An n-gram-only split names rows shorter than that, including
+  near-copies, and grams the frequency cap dropped. The fuzzy engine falls back
+  to exact matching on very short text.
 - **The default embedding model targets English.** Choose a suitable multilingual
   `model_name` when comparing other languages.
 - **Control large runs.** HF split slices can bound loading; local files and dataset

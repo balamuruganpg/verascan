@@ -26,13 +26,10 @@ class AuditReport(ContaminationReport):
 
     def _benchmark_labels(self) -> dict[str, str]:
         stand_ins = {
-            row["benchmark"]
-            for row in self.eval_records or []
-            if row.get("synthetic") is True
+            row["benchmark"] for row in self.eval_records or [] if row.get("synthetic") is True
         }
         return {
-            name: f"{name} (synthetic)" if name in stand_ins else name
-            for name in self.benchmarks
+            name: f"{name} (synthetic)" if name in stand_ins else name for name in self.benchmarks
         }
 
     def _label(self, name: str) -> str:

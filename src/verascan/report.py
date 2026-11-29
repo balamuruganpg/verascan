@@ -18,6 +18,7 @@ from markupsafe import Markup
 
 from verascan._version import __version__
 from verascan.loaders import write_dataset
+from verascan.normalize import comparison_token, format_compatible
 
 _HIGH_CONTAMINATION_RATE = 0.05
 
@@ -47,9 +48,7 @@ def _steps_to_opcodes(
     opcodes: list[tuple[str, int, int, int, int]] = []
     for how, i, j in steps:
         tag = tags[how]
-        if how == 0:
-            span = (tag, i, i + 1, j, j + 1)
-        elif how == 1:
+        if how == 0 or how == 1:
             span = (tag, i, i + 1, j, j + 1)
         elif how == 2:
             span = (tag, i, i + 1, j, j)
@@ -63,30 +62,42 @@ def _steps_to_opcodes(
     return opcodes
 
 
-def _align_words_linear(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
+def _token_keys(words: list[str]) -> list[str]:
+    """Fold each whitespace token the way exact and n-gram compare it."""
+    return [comparison_token(word) for word in words]
+
+
+def _align_words_linear(
+    a_keys: list[str], b_keys: list[str]
+) -> list[tuple[str, int, int, int, int]]:
     """Diagonal alignment for sequences too long for the edit table.
 
     A mismatch whose next tokens agree is a substitution. That keeps a
     repeated word matched in place instead of striking a shifted copy.
+    Equality uses the folded token, so a homoglyph is not a mismatch.
     """
     steps: list[tuple[int, int, int]] = []
     i = 0
     j = 0
-    n = len(a)
-    m = len(b)
+    n = len(a_keys)
+    m = len(b_keys)
     while i < n and j < m:
-        if a[i] == b[j]:
+        if a_keys[i] == b_keys[j]:
             steps.append((0, i, j))
             i += 1
             j += 1
-        elif i + 1 < n and j + 1 < m and a[i + 1] == b[j + 1]:
+        elif i + 1 < n and j + 1 < m and a_keys[i + 1] == b_keys[j + 1]:
             steps.append((1, i, j))
             i += 1
             j += 1
-        elif j + 1 < m and a[i] == b[j + 1] and not (i + 1 < n and a[i + 1] == b[j]):
+        elif (
+            j + 1 < m
+            and a_keys[i] == b_keys[j + 1]
+            and not (i + 1 < n and a_keys[i + 1] == b_keys[j])
+        ):
             steps.append((3, i, j))
             j += 1
-        elif i + 1 < n and a[i + 1] == b[j]:
+        elif i + 1 < n and a_keys[i + 1] == b_keys[j]:
             steps.append((2, i, j))
             i += 1
         else:
@@ -102,6 +113,56 @@ def _align_words_linear(a: list[str], b: list[str]) -> list[tuple[str, int, int,
     return _steps_to_opcodes(steps)
 
 
+def _surplus_opcodes(
+    a_keys: list[str], b_keys: list[str]
+) -> list[tuple[str, int, int, int, int]] | None:
+    """Mark only tokens one side has more of, when the other side is covered.
+
+    An extra word makes the multisets unequal, so the equal-count short
+    circuit does not apply. The edit alignment then strikes a shifted copy
+    that both sides still contain. When every token on one side still appears
+    on the other, that copy stays unmarked and only the surplus is inserted
+    or deleted. A real substitution covers neither side and stays on the
+    edit alignment. Runs are O(n), including a rotation too long for the table.
+    """
+    a_counts = Counter(a_keys)
+    b_counts = Counter(b_keys)
+    a_covers_b = all(count <= a_counts[key] for key, count in b_counts.items())
+    b_covers_a = all(count <= b_counts[key] for key, count in a_counts.items())
+    if a_covers_b and not b_covers_a:
+        budget = a_counts - b_counts
+        opcodes: list[tuple[str, int, int, int, int]] = []
+        index = 0
+        while index < len(a_keys):
+            if budget[a_keys[index]] > 0:
+                start = index
+                while index < len(a_keys) and budget[a_keys[index]] > 0:
+                    budget[a_keys[index]] -= 1
+                    index += 1
+                opcodes.append(("delete", start, index, 0, 0))
+            else:
+                start = index
+                while index < len(a_keys) and budget[a_keys[index]] <= 0:
+                    index += 1
+                opcodes.append(("equal", start, index, 0, 0))
+        return opcodes
+    if b_covers_a and not a_covers_b:
+        budget = b_counts - a_counts
+        opcodes = [("equal", 0, len(a_keys), 0, 0)] if a_keys else []
+        index = 0
+        while index < len(b_keys):
+            if budget[b_keys[index]] > 0:
+                start = index
+                while index < len(b_keys) and budget[b_keys[index]] > 0:
+                    budget[b_keys[index]] -= 1
+                    index += 1
+                opcodes.append(("insert", len(a_keys), len(a_keys), start, index))
+            else:
+                index += 1
+        return opcodes
+    return None
+
+
 def _align_words(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
     """Levenshtein word alignment. Ties stay on the diagonal.
 
@@ -110,14 +171,19 @@ def _align_words(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, i
     where it changed. A shifted longest-match can instead strike copies that
     appear on both sides and draw the real change at the other end.
     """
-    if a == b or Counter(a) == Counter(b):
-        # Same words, including a moved copy. Striking one of them deletes a
-        # token both sides still contain. Only a real count change is marked.
+    a_keys = _token_keys(a)
+    b_keys = _token_keys(b)
+    if a_keys == b_keys or Counter(a_keys) == Counter(b_keys):
+        # Same words, including a moved copy and a copy the fold erases.
+        # Striking one of them deletes a token both sides still contain.
         return [("equal", 0, len(a), 0, len(b))] if a else []
+    surplus = _surplus_opcodes(a_keys, b_keys)
+    if surplus is not None:
+        return surplus
     n = len(a)
     m = len(b)
     if n * m > 1_000_000:
-        return _align_words_linear(a, b)
+        return _align_words_linear(a_keys, b_keys)
     width = m + 1
     dist = [0] * ((n + 1) * width)
     parent = bytearray((n + 1) * width)
@@ -132,11 +198,12 @@ def _align_words(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, i
         dist[at(0, j)] = j
         parent[at(0, j)] = 3
     for i in range(1, n + 1):
-        token = a[i - 1]
+        token = a_keys[i - 1]
         for j in range(1, m + 1):
-            diagonal = dist[at(i - 1, j - 1)] + (0 if token == b[j - 1] else 1)
+            same = token == b_keys[j - 1]
+            diagonal = dist[at(i - 1, j - 1)] + (0 if same else 1)
             best = diagonal
-            how = 0 if token == b[j - 1] else 1
+            how = 0 if same else 1
             delete = dist[at(i - 1, j)] + 1
             if delete < best:
                 best = delete
@@ -173,9 +240,20 @@ def _word_diff_opcodes(
 
     See :func:`_align_words`. A repeated word that still appears on both
     sides stays unmarked; only the tokens that actually changed are struck.
+    A pair the fold already treats as the same text, including a homoglyph
+    or a format character that changes how ``str.split`` cuts the line, is
+    one unmarked span.
     """
     train_words = train.split()
     eval_words = eval_text.split()
+    if format_compatible(train, eval_text):
+        if not train_words and not eval_words:
+            return train_words, eval_words, []
+        return (
+            train_words,
+            eval_words,
+            [("equal", 0, len(train_words), 0, len(eval_words))],
+        )
     return train_words, eval_words, _align_words(train_words, eval_words)
 
 
@@ -212,19 +290,38 @@ def stored_similarity(score: float, threshold: float) -> float:
     return stored
 
 
+def _label_covers(rendered: str, score: float) -> bool:
+    """True when *rendered* is below 1 and not under *score*.
+
+    The comparison is exact. A tolerance of a trillionth still let a label
+    of ``0.9999`` sit under the raw score that admitted the pair.
+    """
+    try:
+        shown = float(rendered)
+    except ValueError:
+        return False
+    return shown < 1.0 and shown >= score
+
+
 def format_match_score(score: float) -> str:
     """Format a stored match score so HTML and PDF show the same digits.
 
     Four decimals are the usual label. A score kept below 1 so it would not
-    be stored as a perfect match must not round back to ``1.0000``.
+    be stored as a perfect match must not round back to ``1.0000``. A score
+    kept raw so it stays above its threshold must not print a shorter label
+    that falls under that score.
     """
     rendered = f"{score:.4f}"
-    if not score < 1.0 or rendered != "1.0000":
+    if score >= 1.0 or (rendered != "1.0000" and _label_covers(rendered, score)):
         return rendered
     for decimals in range(5, 16):
         finer = f"{score:.{decimals}f}"
-        if finer[0] != "1":
-            return finer.rstrip("0").rstrip(".")
+        if not _label_covers(finer, score):
+            continue
+        trimmed = finer.rstrip("0").rstrip(".")
+        if trimmed and _label_covers(trimmed, score):
+            return trimmed
+        return finer
     return f"{score:.16g}"
 
 

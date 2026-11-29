@@ -290,10 +290,7 @@ def test_semantic_passages_score_text_past_the_window(semantic_stub: dict[str, o
     )
     assert unrelated[0].score < 1.0
     assert (
-        find_semantic_matches(
-            [""], ["I need to buy groceries today."], show_progress=False
-        )
-        == []
+        find_semantic_matches([""], ["I need to buy groceries today."], show_progress=False) == []
     )
 
 
@@ -301,7 +298,9 @@ def test_cpu_semantic_keeps_every_neighbor_and_a_loadable_score(
     semantic_stub: dict[str, object], tmp_path: Path
 ) -> None:
     row = "identical training row"
-    semantic_stub["encode"] = lambda texts: np.tile(np.array([[1.0, 0.0]], dtype=np.float32), (len(texts), 1))
+    semantic_stub["encode"] = lambda texts: np.tile(
+        np.array([[1.0, 0.0]], dtype=np.float32), (len(texts), 1)
+    )
     matches = find_semantic_matches([row] * 15, [row], threshold=0.5, show_progress=False)
     assert {match.train_index for match in matches} == set(range(15))
     assert len(matches) == 15
@@ -309,7 +308,9 @@ def test_cpu_semantic_keeps_every_neighbor_and_a_loadable_score(
     assert combined.exact_count == 15
     assert combined.semantic_count == 0
 
-    semantic_stub["encode"] = lambda texts: np.tile(np.array([[2.0, 0.0]], dtype=np.float32), (len(texts), 1))
+    semantic_stub["encode"] = lambda texts: np.tile(
+        np.array([[2.0, 0.0]], dtype=np.float32), (len(texts), 1)
+    )
     oversized = find_semantic_matches(["a"], ["a"], threshold=0.5, show_progress=False)
     assert oversized[0].score == 1.0
     report = verascan.check(["a"], ["a"], methods=["semantic"], threshold=0.5, show_progress=False)
@@ -321,10 +322,7 @@ def test_cpu_semantic_keeps_every_neighbor_and_a_loadable_score(
     threshold = float(raw)
 
     def encode_borderline(texts: list[str]) -> np.ndarray:
-        rows = [
-            [float(raw), 0.0] if text == "query" else [1.0, 0.0]
-            for text in texts
-        ]
+        rows = [[float(raw), 0.0] if text == "query" else [1.0, 0.0] for text in texts]
         return np.asarray(rows, dtype=np.float32)
 
     semantic_stub["encode"] = encode_borderline

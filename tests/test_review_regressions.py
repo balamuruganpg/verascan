@@ -202,9 +202,7 @@ def test_contamination_rate_and_status_agree_across_surfaces(
     # The rate is the cover's headline figure. Whether the caption that
     # follows it extracts as the same line or the next one depends on the
     # pypdf version, so require the rate to start a line, not to be one.
-    assert any(
-        line.startswith(report.formatted_contamination_rate) for line in cover.splitlines()
-    )
+    assert any(line.startswith(report.formatted_contamination_rate) for line in cover.splitlines())
     if unique_matches and dashboard_status == "Low":
         assert report.formatted_contamination_rate not in {"0.0%", "5.0%"}
 

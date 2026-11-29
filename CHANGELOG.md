@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-11-29
+
+### Fixed
+
+- One ordinary word no longer scores as a contained passage when the tokenizer
+  splits it into six or more pieces. A passage of at least two words and six
+  tokens still scores 0.9999.
+- Inserting, substituting, or swapping one word inside a contained passage
+  stays at or above the caller's threshold, up to 0.9999, as does deleting
+  an interior word. Deleting an edge word leaves a verbatim span: six or
+  more tokens keep the containment cap, and a shorter span is the same pair
+  as hosting that shorter text, so it stays off the cap. A passage split
+  into pieces of two or more words stays at or above the threshold too. Two
+  substitutions stay unmatched, and a piece of one word is not a split cover.
+- A threshold above 0.9999 still leaves a non-identical passage unmatched.
+  Identical documents still score 1.0.
+- The default scan folds confusable letters outside the mapped Cyrillic set,
+  including Greek and Latin lookalikes and Turkish capital I.
+- A format character used both inside a word and as the spaces is no longer a
+  clean scan. A no-break space or other exotic space inside a word is not
+  either. The same character used only as a space still matches.
+- An n-gram split reports twelve-word near-copies instead of 0.0% residual
+  leakage. A short exact copy no longer hides long near-copies the frequency
+  cap dropped.
+- An n-gram overlap that shares almost every gram stays below 1. N-gram folds
+  the same copies exact scores at 1.0. Rows shorter than the gram, and grams
+  the frequency cap drops, are unchanged.
+- HTML and PDF diffs no longer strike characters the fold removed, and an
+  extra word no longer strikes a copy both sides still contain.
+- The match label no longer prints a number below the score that admitted the
+  pair. The dashboard score bar stays short of full when the score is below 1.
+
 ## [0.6.4] - 2026-11-28
 
 ### Fixed

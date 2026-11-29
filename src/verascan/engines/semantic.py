@@ -95,11 +95,13 @@ _IDENTITY_CAP = 0.9999
 _SIM_CHUNK = 4096
 # A one-word or other short token span is not a contained passage.
 _MIN_CONTAINED_TOKENS = 6
-# One edited word inside a passage at least this long still clears 0.85.
+# One whitespace word is not a passage, even when WordPiece splits it.
+_MIN_CONTAINED_WORDS = 2
+# One edited word inside a passage at least this long still clears the threshold.
 _MIN_NEAR_WORDS = 6
 _NEAR_CONTAINED_SCORE = 0.95
 # A passage split across documents is covered by pieces at least this long.
-_MIN_SPLIT_PIECE = 3
+_MIN_SPLIT_PIECE = 2
 _MIN_SPLIT_EVAL_WORDS = 6
 _SPLIT_COVER_SCORE = 0.90
 _SPLIT_STEP_BUDGET = 2_000_000
@@ -259,6 +261,26 @@ def _pair_contains(eval_ids: list[Any] | None, train_ids: list[Any] | None) -> b
     return _contains_token_span(eval_ids, train_ids)
 
 
+def _contained_passage(
+    eval_text: str,
+    train_text: str,
+    eval_ids: list[Any] | None,
+    train_ids: list[Any] | None,
+) -> bool:
+    """A contained passage is at least six tokens and two whitespace words.
+
+    WordPiece can split one ordinary word into six tokens. That word is not
+    a passage, and it does not take the containment cap.
+    """
+    if not _pair_contains(eval_ids, train_ids):
+        return False
+    if eval_ids and train_ids and len(eval_ids) < len(train_ids):
+        return len(eval_text.split()) >= _MIN_CONTAINED_WORDS
+    if eval_ids and train_ids and len(train_ids) < len(eval_ids):
+        return len(train_text.split()) >= _MIN_CONTAINED_WORDS
+    return False
+
+
 def _score_contained_span() -> float:
     """Score a verbatim contained passage below whole-document agreement.
 
@@ -274,44 +296,89 @@ def _words(text: str) -> list[str]:
     return text.lower().split()
 
 
-def _one_word_off(shorter: list[str], longer: list[str]) -> bool:
-    """True when *shorter* matches one contiguous slice of *longer* except one word."""
-    span = len(shorter)
-    if span < _MIN_NEAR_WORDS or span >= len(longer):
+def _one_token_removed(shorter: list[str], longer: list[str]) -> bool:
+    """True when *shorter* is *longer* with exactly one word removed."""
+    if len(longer) != len(shorter) + 1:
         return False
-    last = len(longer) - span
-    for start in range(last + 1):
-        diffs = 0
-        matched = True
-        for offset in range(span):
-            if longer[start + offset] != shorter[offset]:
-                diffs += 1
-                if diffs > 1:
-                    matched = False
-                    break
-        if matched and diffs == 1:
-            return True
+    index = 0
+    skipped = False
+    for token in longer:
+        if index < len(shorter) and shorter[index] == token:
+            index += 1
+        elif not skipped:
+            skipped = True
+        else:
+            return False
+    return skipped and index == len(shorter)
+
+
+def _one_edit_window(passage: list[str], host: list[str]) -> bool:
+    """True when *passage* is one edit from a contiguous slice of *host*.
+
+    The edit is one substitution, one insertion, one interior deletion, or
+    one adjacent swap. The passage before that edit has at least
+    :data:`_MIN_NEAR_WORDS` words. Two substitutions are not one edit.
+
+    Dropping the first or last word of a window leaves a verbatim span. Six
+    or more of those tokens are containment. Fewer than that is the same
+    pair as hosting the shorter text, so it does not take this rescue.
+    """
+    length = len(passage)
+    host_length = len(host)
+    if length == 0 or length >= host_length:
+        return False
+    if length >= _MIN_NEAR_WORDS:
+        last = host_length - length
+        for start in range(last + 1):
+            diffs = [offset for offset in range(length) if host[start + offset] != passage[offset]]
+            if len(diffs) == 1:
+                return True
+            if (
+                len(diffs) == 2
+                and diffs[1] == diffs[0] + 1
+                and host[start + diffs[0]] == passage[diffs[1]]
+                and host[start + diffs[1]] == passage[diffs[0]]
+                and host[start + diffs[0]] != host[start + diffs[1]]
+            ):
+                return True
+    # One deleted interior word leaves a passage one word shorter than the
+    # original. An edge deletion is a verbatim span of the host, so it stays
+    # on the containment path instead of borrowing the neighboring word.
+    window = length + 1
+    if window >= _MIN_NEAR_WORDS and window <= host_length:
+        for start in range(host_length - window + 1):
+            segment = host[start : start + window]
+            if segment[1:] == passage or segment[:-1] == passage:
+                continue
+            if _one_token_removed(passage, segment):
+                return True
+    # One inserted word leaves a passage one word longer than the original.
+    window = length - 1
+    if window >= _MIN_NEAR_WORDS:
+        for start in range(host_length - window + 1):
+            if _one_token_removed(host[start : start + window], passage):
+                return True
     return False
 
 
 def _texts_near_contained(left: str, right: str) -> bool:
     """True when the shorter text is a contained passage with one word changed.
 
-    Equal lengths stay on the embedding path. Two long documents that differ
-    by one word are not a short passage inside a longer one.
+    The change may delete an interior word, insert or substitute a word, or
+    swap two adjacent words. Equal lengths stay on the embedding path. Two
+    long documents that differ by one word are not a short passage inside a
+    longer one.
     """
     left_words = _words(left)
     right_words = _words(right)
     if len(left_words) < len(right_words):
-        return _one_word_off(left_words, right_words)
+        return _one_edit_window(left_words, right_words)
     if len(right_words) < len(left_words):
-        return _one_word_off(right_words, left_words)
+        return _one_edit_window(right_words, left_words)
     return False
 
 
-def _split_passage_pairs(
-    train_texts: list[str], eval_texts: list[str]
-) -> set[tuple[int, int]]:
+def _split_passage_pairs(train_texts: list[str], eval_texts: list[str]) -> set[tuple[int, int]]:
     """Training rows that together tile an evaluation passage.
 
     Each piece is a contiguous run of at least :data:`_MIN_SPLIT_PIECE`
@@ -385,6 +452,21 @@ def _split_passage_pairs(
     return pairs
 
 
+def _lexical_score(base: float, floor: float, threshold: float) -> float:
+    """Keep a rescued passage at or above *threshold* without calling it identical.
+
+    The floor stays above the default threshold. A higher threshold lifts the
+    stored score with it, up to the identity cap. A threshold above that cap
+    leaves the pair unmatched, the same way a verbatim contained passage does.
+    """
+    lifted = floor
+    if math.isfinite(base):
+        lifted = max(base, floor)
+    if math.isfinite(threshold):
+        lifted = max(lifted, threshold)
+    return min(lifted, _IDENTITY_CAP)
+
+
 def _adjust_semantic_score(
     eval_text: str,
     train_text: str,
@@ -393,15 +475,16 @@ def _adjust_semantic_score(
     cosine: float,
     *,
     split_pair: bool,
+    threshold: float,
 ) -> float:
     """Prefer a lexical passage score over a diluted window cosine."""
-    if _pair_contains(eval_ids, train_ids):
+    if _contained_passage(eval_text, train_text, eval_ids, train_ids):
         return _score_contained_span()
     base = cosine if math.isfinite(cosine) else -math.inf
     if _texts_near_contained(eval_text, train_text):
-        return min(max(base, _NEAR_CONTAINED_SCORE), _IDENTITY_CAP)
+        return _lexical_score(base, _NEAR_CONTAINED_SCORE, threshold)
     if split_pair:
-        return min(max(base, _SPLIT_COVER_SCORE), _IDENTITY_CAP)
+        return _lexical_score(base, _SPLIT_COVER_SCORE, threshold)
     return cosine
 
 
@@ -505,6 +588,7 @@ def _faiss_matches(
                 train_ids[train_idx],
                 float(scores_all[eval_idx][rank]),
                 split_pair=(eval_idx, train_idx) in split_pairs,
+                threshold=threshold,
             )
             _append_match(
                 matches,
@@ -571,6 +655,7 @@ def _passage_matches(
                 train_ids[train_idx],
                 cosine,
                 split_pair=(eval_idx, train_idx) in split_pairs,
+                threshold=threshold,
             )
             if raw >= threshold:
                 ranked.append((raw, train_idx))
@@ -603,16 +688,22 @@ def find_semantic_matches(
     texts are split into overlapping passages. A score of 1.0 means those
     passages agree; a shared prefix alone cannot report document identity.
 
-    A verbatim passage of at least six tokens contained in the other text is
-    scored from that token span, including an evaluation row that is exactly
-    the ending of a longer training row. The span cosine is 1. It is reported
-    at the identity cap, which is below 1, including when *threshold* is
-    higher than the cap. A higher threshold does not relabel the shorter
-    text as the same document.
+    A verbatim passage of at least six tokens and two words contained in the
+    other text is scored from that token span, including an evaluation row
+    that is exactly the ending of a longer training row. One whitespace word
+    is not that passage, including a word the tokenizer splits into six
+    pieces. The span cosine is 1. It is reported at the identity cap, which
+    is below 1, including when *threshold* is higher than the cap. A higher
+    threshold does not relabel the shorter text as the same document.
 
-    One changed word inside such a passage, and a passage whose contiguous
-    pieces sit in different training rows, stay at or above the default
-    threshold without using the identity cap. A single common word does not.
+    One inserted, substituted, or adjacently swapped word inside such a
+    passage stays at or above *threshold*, up to the identity cap, as does
+    deleting an interior word. Deleting an edge word leaves a verbatim span:
+    six or more tokens keep the containment cap, and a shorter span stays
+    unmatched. A passage whose contiguous pieces of at least two words sit
+    in different training rows stays at or above *threshold* up to the cap
+    too. Neither rescued score is 1. A threshold above the cap leaves the
+    pair unmatched. A single common word does not.
 
     Parameters
     ----------

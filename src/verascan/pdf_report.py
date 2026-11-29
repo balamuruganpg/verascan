@@ -42,9 +42,7 @@ def _show_text(text: str) -> str:
     parts: list[str] = []
     for char in text:
         code = ord(char)
-        drawable = char == "\n" or (
-            code <= 0xFFFF and code in glyphs and glyphs[code] != 0
-        )
+        drawable = char == "\n" or (code <= 0xFFFF and code in glyphs and glyphs[code] != 0)
         parts.append(char if drawable else f"[U+{code:04X} omitted]")
     return "".join(parts)
 
@@ -122,12 +120,12 @@ def _diff(train: str, eval_text: str) -> str:
             parts.append(_render_span(train, train_spans, i, j))
         if tag in {"delete", "replace"}:
             parts.append(
-                "<font color=\"#9f1239\" backColor=\"#ffe4e6\">"
+                '<font color="#9f1239" backColor="#ffe4e6">'
                 f"<strike>{_render_span(train, train_spans, i, j)}</strike></font>"
             )
         if tag in {"insert", "replace"}:
             parts.append(
-                "<font color=\"#166534\" backColor=\"#dcfce7\">"
+                '<font color="#166534" backColor="#dcfce7">'
                 f"{_render_span(eval_text, eval_spans, k, end)}</font>"
             )
     return " ".join(part for part in parts if part) or "(empty text)"
@@ -136,6 +134,7 @@ def _diff(train: str, eval_text: str) -> str:
 def write_pdf(report: ContaminationReport, path: str) -> None:
     """Write a summary cover, match table and full word-level differences."""
     from verascan.report import format_match_score
+
     # Bundled DejaVu fonts cover Latin, Greek and Cyrillic without system fonts.
     fonts = Path(__file__).parent / "fonts"
     for name, filename in (
@@ -261,7 +260,8 @@ def write_pdf(report: ContaminationReport, path: str) -> None:
                     Spacer(1, 8),
                     Paragraph(
                         f"{flagged:,} / {report.eval_size:,} evaluation examples flagged"
-                        if report.eval_size else "No evaluation examples were available.",
+                        if report.eval_size
+                        else "No evaluation examples were available.",
                         styles["CoverNote"],
                     ),
                 ],

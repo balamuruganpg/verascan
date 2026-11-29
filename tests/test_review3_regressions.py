@@ -274,10 +274,7 @@ def test_semantic_cosine_near_one_is_not_stored_as_perfect(
     semantic_stub: dict[str, object],
 ) -> None:
     def encode(texts: list[str]) -> np.ndarray:
-        rows = [
-            [0.99996, 0.0] if text == "query" else [1.0, 0.0]
-            for text in texts
-        ]
+        rows = [[0.99996, 0.0] if text == "query" else [1.0, 0.0] for text in texts]
         return np.asarray(rows, dtype=np.float32)
 
     semantic_stub["encode"] = encode

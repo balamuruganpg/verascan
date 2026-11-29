@@ -194,11 +194,7 @@ def _split_loaded(
     ngram_max_count: int = 10,
     show_progress: bool = False,
 ) -> tuple[list[str] | pd.DataFrame, list[str] | pd.DataFrame, SplitResult]:
-    if (
-        output_train
-        and output_eval
-        and Path(output_train).resolve() == Path(output_eval).resolve()
-    ):
+    if output_train and output_eval and Path(output_train).resolve() == Path(output_eval).resolve():
         raise ValueError("--output-train and --output-eval must use different paths.")
     if move_to not in {"train", "drop"}:
         raise ValueError(f"Unknown move_to option '{move_to}'. Valid options: 'train', 'drop'")
@@ -271,6 +267,7 @@ def _split_loaded(
         methods,
         ngram_n,
         ngram_max_count,
+        threshold,
     )
     train_data = _slice_payload(payload, train_indices)
     eval_data = _slice_payload(payload, eval_indices)
@@ -328,6 +325,7 @@ def _ngram_blind_residual(
     methods: list[str],
     ngram_n: int,
     ngram_max_count: int,
+    threshold: float,
 ) -> str | None:
     """Describe overlap an n-gram split cannot see.
 
@@ -335,7 +333,9 @@ def _ngram_blind_residual(
     least ``ngram_max_count`` training rows is dropped before scoring. Either
     blind spot can leave copies in both splits. Rows that share one capped
     gram are not exact copies, so an exact rematch alone reports nothing.
-    The scan has already moved every pair the selected methods can see.
+    A short exact copy used to return before that cap was named. A short
+    near-copy has no gram and is not verbatim, so neither warning used to
+    fire. The scan has already moved every pair the selected methods can see.
     """
     if not train_indices or not eval_indices:
         return None
@@ -344,6 +344,7 @@ def _ngram_blind_residual(
 
     train_texts = [texts[index] for index in train_indices]
     eval_texts = [texts[index] for index in eval_indices]
+    cap_reason = f"ngram dropped grams appearing in at least {ngram_max_count} training rows"
     if set(methods) == {"ngram"}:
         exact = find_exact_matches(train_texts, eval_texts, show_progress=False)
         if exact:
@@ -360,27 +361,46 @@ def _ngram_blind_residual(
                     short = True
                 else:
                     long = True
+            # Near-copies are not in ``exact``. Name the cap once when a long
+            # verbatim row or a dropped shared gram is still in the split.
+            capped = _capped_eval_indexes(train_texts, eval_texts, ngram_n, ngram_max_count)
             reasons: list[str] = []
             if short:
                 reasons.append(f"ngram cannot compare rows shorter than {ngram_n} words")
-            if long:
-                reasons.append(
-                    f"ngram dropped grams appearing in at least {ngram_max_count} training rows"
-                )
+            if long or capped:
+                reasons.append(cap_reason)
             if reasons:
                 detail = reasons[0] if len(reasons) == 1 else ", and ".join(reasons)
                 return f"{shown} verbatim overlap remains; {detail}"
 
     capped = _capped_eval_indexes(train_texts, eval_texts, ngram_n, ngram_max_count)
-    if not capped:
-        return None
-    shown = format_contamination_rate(calculate_contamination_rate(len(capped), len(eval_texts)))
-    if "ngram" in methods:
+    if capped:
+        shown = format_contamination_rate(
+            calculate_contamination_rate(len(capped), len(eval_texts))
+        )
+        if "ngram" in methods:
+            return f"{shown} n-gram overlap remains; {cap_reason}"
         return (
             f"{shown} n-gram overlap remains; "
-            f"ngram dropped grams appearing in at least {ngram_max_count} training rows"
+            f"retained rows share an n-gram appearing in at least {ngram_max_count} training rows"
         )
+
+    # Twelve-word near-copies have no 13-gram and are not exact. Fuzzy was
+    # not one of the methods that just ran, so the split still holds them.
+    # The default exact+fuzzy split must not take this path.
+    if "ngram" not in methods or "fuzzy" in methods or "semantic" in methods:
+        return None
+    short_rows = [text for text in eval_texts if len(text.split()) < ngram_n]
+    if not short_rows:
+        return None
+    from verascan.engines.fuzzy import find_fuzzy_matches
+
+    fuzzy = find_fuzzy_matches(train_texts, short_rows, threshold=threshold, show_progress=False)
+    if not fuzzy:
+        return None
+    flagged = len({match.eval_index for match in fuzzy})
+    shown = format_contamination_rate(calculate_contamination_rate(flagged, len(eval_texts)))
     return (
-        f"{shown} n-gram overlap remains; "
-        f"retained rows share an n-gram appearing in at least {ngram_max_count} training rows"
+        f"{shown} near-duplicate overlap remains; "
+        f"ngram cannot compare rows shorter than {ngram_n} words"
     )

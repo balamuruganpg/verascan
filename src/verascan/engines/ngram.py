@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 
 from tqdm import tqdm
 
+from verascan.normalize import fold_parts, match_keys, resolved_words
 from verascan.report import MatchRecord
 
 _DEFAULT_N = 13
@@ -23,8 +24,13 @@ _DEFAULT_MAX_COUNT = 10
 
 
 def _clean_text(text: str) -> str:
-    """Lowercase and strip punctuation from each whitespace-split token."""
-    return " ".join(word.strip(string.punctuation) for word in text.lower().split())
+    """Fold confusables and invisible characters, then strip punctuation.
+
+    The delete reading and the space reading are equal when *text* has no
+    soft characters. Callers that need both readings use :func:`_gram_readings`.
+    """
+    deleted, _spaced = match_keys(text)
+    return " ".join(word.strip(string.punctuation) for word in deleted.split())
 
 
 def _stored_overlap(overlap: int, total: int) -> float:
@@ -33,21 +39,49 @@ def _stored_overlap(overlap: int, total: int) -> float:
     Rounding to four decimals turns one shared gram in a long example into
     ``0.0`` while the row is still flagged. A positive overlap stays at least
     ``0.0001``, which is the smallest four-decimal score HTML and PDF show.
+    Almost every gram of a long example must not round up to ``1.0``: a
+    changed line is not a perfect overlap.
     """
     if total <= 0 or overlap <= 0:
         return 0.0
+    if overlap >= total:
+        return 1.0
     stored = round(overlap / total, 4)
     if stored <= 0.0:
         return 0.0001
+    if stored >= 1.0:
+        return 0.9999
     return stored
+
+
+def _grams_from_words(words: list[str], n: int) -> list[str]:
+    if len(words) < n:
+        return []
+    return [" ".join(words[i : i + n]) for i in range(len(words) - n + 1)]
+
+
+def _reading_words(reading: str) -> list[str]:
+    return [word for word in (token.strip(string.punctuation) for token in reading.split()) if word]
+
+
+def _gram_readings(text: str, n: int) -> list[list[str]]:
+    """N-grams from each distinct fold reading, preserving repeated grams."""
+    readings: list[list[str]] = []
+    seen: set[str] = set()
+    for reading in match_keys(text):
+        if reading in seen:
+            continue
+        seen.add(reading)
+        grams = _grams_from_words(_reading_words(reading), n)
+        if grams:
+            readings.append(grams)
+    return readings
 
 
 def _word_ngrams(text: str, n: int) -> list[str]:
     """Return ordered word *n*-grams from cleaned *text* (may be empty)."""
-    words = _clean_text(text).split()
-    if len(words) < n:
-        return []
-    return [" ".join(words[i : i + n]) for i in range(len(words) - n + 1)]
+    readings = _gram_readings(text, n)
+    return readings[0] if readings else []
 
 
 def find_ngram_matches(
@@ -93,53 +127,78 @@ def find_ngram_matches(
     doc_freq: Counter[str] = Counter()
     ngram_to_train: dict[str, list[int]] = defaultdict(list)
     train_ngram_sets: list[set[str]] = []
+    by_skeleton: dict[str, list[int]] = defaultdict(list)
+    train_soft: list[bool] = []
 
     for idx, text in enumerate(
         tqdm(train_texts, desc="N-gram train", disable=not show_progress, leave=False)
     ):
-        grams = set(_word_ngrams(text, n))
+        grams: set[str] = set()
+        for reading in _gram_readings(text, n):
+            grams.update(reading)
         train_ngram_sets.append(grams)
         for gram in grams:
             doc_freq[gram] += 1
             ngram_to_train[gram].append(idx)
+        parts = fold_parts(text)
+        train_soft.append(parts.has_soft)
+        by_skeleton[parts.skeleton].append(idx)
 
     # Drop too-frequent grams (keep only informative collisions).
     retained: set[str] = {g for g, c in doc_freq.items() if c < max_count}
-    if not retained:
-        return []
+
+    def _best_scores(gram_lists: list[list[str]]) -> dict[int, tuple[int, int]]:
+        """Best ``(overlap, total)`` per training row across fold readings."""
+        best: dict[int, tuple[int, int]] = {}
+        for eval_grams in gram_lists:
+            if not eval_grams:
+                continue
+            shared_counts: Counter[int] = Counter()
+            for gram in eval_grams:
+                if gram not in retained:
+                    continue
+                for train_idx in ngram_to_train[gram]:
+                    shared_counts[train_idx] += 1
+            eval_unique = set(eval_grams)
+            for train_idx, collisions in shared_counts.items():
+                if collisions < min_collisions:
+                    continue
+                train_retained = train_ngram_sets[train_idx] & retained
+                overlap = len(eval_unique & train_retained)
+                total = len(eval_unique)
+                previous = best.get(train_idx)
+                if total > 0 and (previous is None or overlap / total > previous[0] / previous[1]):
+                    best[train_idx] = (overlap, total)
+        return best
 
     matches: list[MatchRecord] = []
     for eval_idx, eval_text in enumerate(
         tqdm(eval_texts, desc="N-gram scan", disable=not show_progress, leave=False)
     ):
-        eval_grams = _word_ngrams(eval_text, n)
-        if not eval_grams:
+        gram_lists = _gram_readings(eval_text, n)
+        # A copy exact already scores at 1 may only agree after each soft
+        # character picks its own reading. Score that resolved word sequence
+        # against the frequency cap like any other gram list.
+        parts = fold_parts(eval_text)
+        for train_idx in by_skeleton.get(parts.skeleton, ()):
+            if not parts.has_soft and not train_soft[train_idx]:
+                continue
+            words = resolved_words(train_texts[train_idx], eval_text)
+            if words is None:
+                continue
+            resolved = _grams_from_words(words, n)
+            if resolved:
+                gram_lists.append(resolved)
+        if not gram_lists or not retained:
             continue
-
-        # Per-train collision counts (only retained grams).
-        shared_counts: Counter[int] = Counter()
-        for gram in eval_grams:
-            if gram not in retained:
-                continue
-            for train_idx in ngram_to_train[gram]:
-                shared_counts[train_idx] += 1
-
-        for train_idx, collisions in shared_counts.items():
-            if collisions < min_collisions:
-                continue
-            # Overlap vs this train doc's retained grams (unique eval grams
-            # that appear in the train doc), normalised by eval gram count.
-            eval_unique = set(eval_grams)
-            train_retained = train_ngram_sets[train_idx] & retained
-            overlap = len(eval_unique & train_retained)
-            score = _stored_overlap(overlap, len(eval_unique))
+        for train_idx, (overlap, total) in _best_scores(gram_lists).items():
             matches.append(
                 MatchRecord(
                     eval_index=eval_idx,
                     train_index=train_idx,
                     eval_text=eval_text,
                     train_text=train_texts[train_idx],
-                    score=score,
+                    score=_stored_overlap(overlap, total),
                     method="ngram",
                 )
             )
