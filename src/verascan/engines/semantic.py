@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+from functools import lru_cache
 from typing import Any
 
 from tqdm import tqdm
@@ -95,10 +96,8 @@ _IDENTITY_CAP = 0.9999
 _SIM_CHUNK = 4096
 # A one-word or other short token span is not a contained passage.
 _MIN_CONTAINED_TOKENS = 6
-# One whitespace word is not a passage, even when WordPiece splits it.
+# One lexical word is not a passage, even when WordPiece splits it.
 _MIN_CONTAINED_WORDS = 2
-# One edited word inside a passage at least this long still clears the threshold.
-_MIN_NEAR_WORDS = 6
 _NEAR_CONTAINED_SCORE = 0.95
 # A passage split across documents is covered by pieces at least this long.
 _MIN_SPLIT_PIECE = 2
@@ -261,24 +260,14 @@ def _pair_contains(eval_ids: list[Any] | None, train_ids: list[Any] | None) -> b
     return _contains_token_span(eval_ids, train_ids)
 
 
-def _contained_passage(
-    eval_text: str,
-    train_text: str,
-    eval_ids: list[Any] | None,
-    train_ids: list[Any] | None,
-) -> bool:
-    """A contained passage is at least six tokens and two whitespace words.
+_PassageWord = tuple[tuple[Any, ...], bool]
 
-    WordPiece can split one ordinary word into six tokens. That word is not
-    a passage, and it does not take the containment cap.
-    """
-    if not _pair_contains(eval_ids, train_ids):
-        return False
-    if eval_ids and train_ids and len(eval_ids) < len(train_ids):
-        return len(eval_text.split()) >= _MIN_CONTAINED_WORDS
-    if eval_ids and train_ids and len(train_ids) < len(eval_ids):
-        return len(train_text.split()) >= _MIN_CONTAINED_WORDS
-    return False
+
+def _eligible_words(words: list[_PassageWord]) -> bool:
+    return (
+        sum(lexical for _, lexical in words) >= _MIN_CONTAINED_WORDS
+        and sum(len(ids) for ids, _ in words) >= _MIN_CONTAINED_TOKENS
+    )
 
 
 def _score_contained_span() -> float:
@@ -296,7 +285,7 @@ def _words(text: str) -> list[str]:
     return text.lower().split()
 
 
-def _one_token_removed(shorter: list[str], longer: list[str]) -> bool:
+def _one_token_removed(shorter: list[_PassageWord], longer: list[_PassageWord]) -> bool:
     """True when *shorter* is *longer* with exactly one word removed."""
     if len(longer) != len(shorter) + 1:
         return False
@@ -312,12 +301,12 @@ def _one_token_removed(shorter: list[str], longer: list[str]) -> bool:
     return skipped and index == len(shorter)
 
 
-def _one_edit_window(passage: list[str], host: list[str]) -> bool:
+def _one_edit_window(passage: list[_PassageWord], host: list[_PassageWord]) -> bool:
     """True when *passage* is one edit from a contiguous slice of *host*.
 
     The edit is one substitution, one insertion, one interior deletion, or
-    one adjacent swap. The passage before that edit has at least
-    :data:`_MIN_NEAR_WORDS` words. Two substitutions are not one edit.
+    one adjacent swap. The source span uses the same eligibility floor as
+    verbatim containment.
 
     Dropping the first or last word of a window leaves a verbatim span. Six
     or more of those tokens are containment. Fewer than that is the same
@@ -327,55 +316,51 @@ def _one_edit_window(passage: list[str], host: list[str]) -> bool:
     host_length = len(host)
     if length == 0 or length >= host_length:
         return False
-    if length >= _MIN_NEAR_WORDS:
-        last = host_length - length
-        for start in range(last + 1):
-            diffs = [offset for offset in range(length) if host[start + offset] != passage[offset]]
-            if len(diffs) == 1:
-                return True
-            if (
-                len(diffs) == 2
-                and diffs[1] == diffs[0] + 1
-                and host[start + diffs[0]] == passage[diffs[1]]
-                and host[start + diffs[1]] == passage[diffs[0]]
-                and host[start + diffs[0]] != host[start + diffs[1]]
-            ):
-                return True
+    for start in range(host_length - length + 1):
+        segment = host[start : start + length]
+        diffs = [offset for offset in range(length) if segment[offset] != passage[offset]]
+        if not _eligible_words(segment):
+            continue
+        if len(diffs) == 1:
+            return True
+        if (
+            len(diffs) == 2
+            and diffs[1] == diffs[0] + 1
+            and segment[diffs[0]] == passage[diffs[1]]
+            and segment[diffs[1]] == passage[diffs[0]]
+        ):
+            return True
     # One deleted interior word leaves a passage one word shorter than the
     # original. An edge deletion is a verbatim span of the host, so it stays
     # on the containment path instead of borrowing the neighboring word.
     window = length + 1
-    if window >= _MIN_NEAR_WORDS and window <= host_length:
+    if window <= host_length:
         for start in range(host_length - window + 1):
             segment = host[start : start + window]
             if segment[1:] == passage or segment[:-1] == passage:
                 continue
-            if _one_token_removed(passage, segment):
+            if _eligible_words(segment) and _one_token_removed(passage, segment):
                 return True
     # One inserted word leaves a passage one word longer than the original.
     window = length - 1
-    if window >= _MIN_NEAR_WORDS:
+    if window >= _MIN_CONTAINED_WORDS:
         for start in range(host_length - window + 1):
-            if _one_token_removed(host[start : start + window], passage):
+            segment = host[start : start + window]
+            if _eligible_words(segment) and _one_token_removed(segment, passage):
                 return True
     return False
 
 
-def _texts_near_contained(left: str, right: str) -> bool:
-    """True when the shorter text is a contained passage with one word changed.
+def _passage_words(model: Any, texts: list[str]) -> list[list[_PassageWord]]:
+    tokenizer = getattr(model, "tokenizer", None)
 
-    The change may delete an interior word, insert or substitute a word, or
-    swap two adjacent words. Equal lengths stay on the embedding path. Two
-    long documents that differ by one word are not a short passage inside a
-    longer one.
-    """
-    left_words = _words(left)
-    right_words = _words(right)
-    if len(left_words) < len(right_words):
-        return _one_edit_window(left_words, right_words)
-    if len(right_words) < len(left_words):
-        return _one_edit_window(right_words, left_words)
-    return False
+    @lru_cache(maxsize=8192)
+    def encode_word(word: str) -> _PassageWord:
+        ids = _token_ids(tokenizer, word)
+        lexical = any(char.isalnum() for char in word)
+        return (tuple(ids) if ids is not None else (word.lower(),), lexical)
+
+    return [[word for word in map(encode_word, text.split()) if word[0]] for text in texts]
 
 
 def _split_passage_pairs(train_texts: list[str], eval_texts: list[str]) -> set[tuple[int, int]]:
@@ -399,56 +384,53 @@ def _split_passage_pairs(train_texts: list[str], eval_texts: list[str]) -> set[t
         length = len(words)
         if length < _MIN_SPLIT_EVAL_WORDS:
             continue
-        can_cover = [False] * (length + 1)
-        can_cover[length] = True
-        choice: list[tuple[int, int] | None] = [None] * length
-        aborted = False
-        for start in range(length - 1, -1, -1):
-            found = False
+
+        # At each offset, two row IDs suffice to tell whether a cover can
+        # use a row different from any particular candidate.
+        suffix_rows: list[set[int] | None] = [None] * length + [set()]
+        edges: list[list[tuple[int, int]]] = [[] for _ in words]
+        for start in range(length - _MIN_SPLIT_PIECE, -1, -1):
+            longest: dict[int, int] = {}
             for doc_index, pos in positions.get(words[start], ()):
-                steps += 1
-                if steps > _SPLIT_STEP_BUDGET:
-                    aborted = True
-                    break
                 document = train_words[doc_index]
                 limit = min(len(document) - pos, length - start)
-                matched = 0
+                matched = 1
                 while matched < limit and document[pos + matched] == words[start + matched]:
                     matched += 1
-                    steps += 1
-                    if steps > _SPLIT_STEP_BUDGET:
-                        aborted = True
-                        break
-                if aborted:
-                    break
-                piece = _MIN_SPLIT_PIECE
-                while piece <= matched:
-                    if can_cover[start + piece]:
-                        can_cover[start] = True
-                        choice[start] = (piece, doc_index)
-                        found = True
-                        break
-                    piece += 1
-                if found:
-                    break
-            if aborted:
-                break
-        if aborted or not can_cover[0]:
-            continue
-        docs: set[int] = set()
-        cursor = 0
-        while cursor < length:
-            picked = choice[cursor]
-            if picked is None:
-                docs = set()
-                break
-            piece, doc_index = picked
-            docs.add(doc_index)
-            cursor += piece
-        if len(docs) < 2:
-            continue
-        for doc_index in docs:
-            pairs.add((eval_index, doc_index))
+                steps += matched
+                if steps > _SPLIT_STEP_BUDGET:
+                    return pairs
+                longest[doc_index] = max(longest.get(doc_index, 0), matched)
+
+            rows: set[int] = set()
+            for doc_index, matched in longest.items():
+                for end in range(start + _MIN_SPLIT_PIECE, start + matched + 1):
+                    suffix = suffix_rows[end]
+                    if suffix is None:
+                        continue
+                    edges[start].append((end, doc_index))
+                    if len(rows) < 2:
+                        rows.update(suffix | {doc_index})
+            if edges[start]:
+                suffix_rows[start] = rows
+
+        prefix_rows: list[set[int] | None] = [set()] + [None] * length
+        for start in range(length):
+            prefix = prefix_rows[start]
+            if prefix is None:
+                continue
+            for end, doc_index in edges[start]:
+                suffix = suffix_rows[end]
+                assert suffix is not None
+                if (prefix - {doc_index}) or (suffix - {doc_index}):
+                    pairs.add((eval_index, doc_index))
+                if prefix_rows[end] is None:
+                    prefix_rows[end] = set()
+                reached = prefix_rows[end]
+                assert reached is not None
+                if len(reached) < 2:
+                    reached.update(prefix | {doc_index})
+
     return pairs
 
 
@@ -468,8 +450,8 @@ def _lexical_score(base: float, floor: float, threshold: float) -> float:
 
 
 def _adjust_semantic_score(
-    eval_text: str,
-    train_text: str,
+    eval_words: list[_PassageWord],
+    train_words: list[_PassageWord],
     eval_ids: list[Any] | None,
     train_ids: list[Any] | None,
     cosine: float,
@@ -478,13 +460,18 @@ def _adjust_semantic_score(
     threshold: float,
 ) -> float:
     """Prefer a lexical passage score over a diluted window cosine."""
-    if _contained_passage(eval_text, train_text, eval_ids, train_ids):
-        return _score_contained_span()
-    base = cosine if math.isfinite(cosine) else -math.inf
-    if _texts_near_contained(eval_text, train_text):
-        return _lexical_score(base, _NEAR_CONTAINED_SCORE, threshold)
+    passage, host = sorted((eval_words, train_words), key=len)
+    if _pair_contains(eval_ids, train_ids):
+        assert eval_ids is not None and train_ids is not None
+        contained = eval_words if len(eval_ids) < len(train_ids) else train_words
+        if sum(lexical for _, lexical in contained) >= _MIN_CONTAINED_WORDS:
+            return _score_contained_span()
+    elif sum(lexical for _, lexical in passage) >= _MIN_CONTAINED_WORDS and _one_edit_window(
+        passage, host
+    ):
+        return _lexical_score(cosine, _NEAR_CONTAINED_SCORE, threshold)
     if split_pair:
-        return _lexical_score(base, _SPLIT_COVER_SCORE, threshold)
+        return _lexical_score(cosine, _SPLIT_COVER_SCORE, threshold)
     return cosine
 
 
@@ -550,6 +537,8 @@ def _faiss_matches(
     train_ids: list[list[Any] | None],
     eval_ids: list[list[Any] | None],
     split_pairs: set[tuple[int, int]],
+    train_words: list[list[_PassageWord]],
+    eval_words: list[list[_PassageWord]],
     *,
     threshold: float,
     batch_size: int,
@@ -582,8 +571,8 @@ def _faiss_matches(
                 continue
             seen.add(train_idx)
             raw_score = _adjust_semantic_score(
-                eval_texts[eval_idx],
-                train_texts[train_idx],
+                eval_words[eval_idx],
+                train_words[train_idx],
                 eval_ids[eval_idx],
                 train_ids[train_idx],
                 float(scores_all[eval_idx][rank]),
@@ -611,6 +600,8 @@ def _passage_matches(
     train_ids: list[list[Any] | None],
     eval_ids: list[list[Any] | None],
     split_pairs: set[tuple[int, int]],
+    train_words: list[list[_PassageWord]],
+    eval_words: list[list[_PassageWord]],
     *,
     threshold: float,
     batch_size: int,
@@ -649,8 +640,8 @@ def _passage_matches(
             # a one-word edit, or a split across documents replaces that cosine.
             cosine = evidence if fully_same else min(evidence, _IDENTITY_CAP)
             raw = _adjust_semantic_score(
-                eval_texts[eval_idx],
-                train_texts[train_idx],
+                eval_words[eval_idx],
+                train_words[train_idx],
                 eval_ids[eval_idx],
                 train_ids[train_idx],
                 cosine,
@@ -688,9 +679,9 @@ def find_semantic_matches(
     texts are split into overlapping passages. A score of 1.0 means those
     passages agree; a shared prefix alone cannot report document identity.
 
-    A verbatim passage of at least six tokens and two words contained in the
+    A verbatim passage of at least six tokens and two lexical words contained in the
     other text is scored from that token span, including an evaluation row
-    that is exactly the ending of a longer training row. One whitespace word
+    that is exactly the ending of a longer training row. One lexical word
     is not that passage, including a word the tokenizer splits into six
     pieces. The span cosine is 1. It is reported at the identity cap, which
     is below 1, including when *threshold* is higher than the cap. A higher
@@ -742,6 +733,9 @@ def find_semantic_matches(
     train_ids = [ids for _segments, ids in prepared_train]
     eval_ids = [ids for _segments, ids in prepared_eval]
     split_pairs = _split_passage_pairs(train_texts, eval_texts)
+    passage_words = _passage_words(model, train_texts + eval_texts)
+    train_words = passage_words[: len(train_texts)]
+    eval_words = passage_words[len(train_texts) :]
     windowed = any(
         len(segments) != 1 or segments[0] != text
         for segments, text in zip(train_segments, train_texts)
@@ -759,6 +753,8 @@ def find_semantic_matches(
             train_ids,
             eval_ids,
             split_pairs,
+            train_words,
+            eval_words,
             threshold=threshold,
             batch_size=batch_size,
             show_progress=show_progress,
@@ -771,6 +767,8 @@ def find_semantic_matches(
             train_ids,
             eval_ids,
             split_pairs,
+            train_words,
+            eval_words,
             threshold=threshold,
             batch_size=batch_size,
             show_progress=show_progress,

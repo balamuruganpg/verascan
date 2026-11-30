@@ -267,10 +267,10 @@ verascan check --train train.jsonl --eval eval.jsonl --fail-above 0.01
 
 | Method | Detects | Optional dependency |
 | --- | --- | --- |
-| `exact` | Normalized verbatim duplicates. Invisible characters, unusual spaces, and confusable letters fold, including when one format character is both a space and a mark inside a word. | Core installation. |
-| `ngram` | Shared word passages after that same fold. 13-word grams by default. Grams that appear in too many training rows are dropped, and an incomplete overlap stays below 1. An n-gram split names a short near-copy and a capped gram it cannot score. | Core installation. |
-| `fuzzy` | Near-duplicates using MinHash Jaccard estimates, with the same folding as exact. | Core installation. |
-| `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. One word is not a contained passage. A verbatim passage inside a longer document scores 0.9999. One inserted, substituted, or swapped word, an interior deletion, and a passage split into pieces of at least two words stay at or above the threshold up to that cap. A score of 1.0 means the passages agree. | `semantic` extra. |
+| `exact` | Normalized verbatim duplicates. Invisible marks, unusual spaces, and mapped lookalike letters fold, including when the same mark appears between words and inside a word. | Core installation. |
+| `ngram` | Shared word passages, with 13-word grams by default. Mixed separators are resolved on either side of a pair. Grams that appear in too many training rows are dropped, and an incomplete overlap stays below 1. | Core installation. |
+| `fuzzy` | Near-duplicates using MinHash Jaccard estimates, including texts with mixed separators and substantive edits. | Core installation. |
+| `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. A verbatim passage of at least six model tokens and two lexical words inside a longer document scores 0.9999. One inserted, substituted, or swapped word, an interior deletion, and a passage split into pieces of at least two words stay at or above the threshold up to that cap. A score of 1.0 means the passages agree. | `semantic` extra. |
 
 For offline benchmark examples, `verascan audit --synthetic` uses small synthetic
 stand-ins. It does not measure contamination against the actual public benchmarks.
@@ -338,22 +338,27 @@ audit_report.by_benchmark()  # Matching pairs grouped by benchmark.
 ```
 
 Each `MatchRecord` has `eval_index`, `train_index`, `eval_text`, `train_text`,
-`score` and `method`. JSON audit exports also associate matches with benchmarks.
+`score` and `method`. Since 0.6.6, fuzzy matches also carry `raw_score`, the
+unrounded estimate used by `report.flagged(min_score=...)` and the dashboard
+minimum-similarity filter. Older reports use their saved `score`. JSON audit
+exports also associate matches with benchmarks.
 
 ## Interpreting the result
 
 - **Similarity is evidence to review.** Scores are method-specific: exact matches
   score `1.0`; fuzzy matching uses Jaccard similarity; semantic matching uses
   cosine similarity. A semantic score of `1.0` means the compared passages agree.
-  A verbatim passage inside a longer document scores `0.9999`. The printed match
-  label is never below the stored score. They are not probabilities of
-  training-data exposure.
+  A verbatim passage inside a longer document scores `0.9999` when it meets the
+  six-token and two-lexical-word minimum. A five-token verbatim span uses the
+  embedding score. The printed match label is never below the stored score.
+  These scores describe similarity evidence for review.
 - **A clean report has a scope.** It applies to the supplied examples, methods,
   model and threshold. It does not prove that a larger corpus has no leakage.
 - **Short text changes detection behavior.** Word n-gram matching needs at least
-  `ngram_n` words. An n-gram-only split names rows shorter than that, including
-  near-copies, and grams the frequency cap dropped. The fuzzy engine falls back
-  to exact matching on very short text.
+  `ngram_n` words after removing punctuation-only tokens. An n-gram-only split
+  reports short near-copies and grams the frequency cap dropped across separator
+  readings. Both warnings appear when both kinds of overlap remain. The fuzzy
+  engine falls back to exact matching on very short text.
 - **The default embedding model targets English.** Choose a suitable multilingual
   `model_name` when comparing other languages.
 - **Control large runs.** HF split slices can bound loading; local files and dataset

@@ -11,11 +11,10 @@ from __future__ import annotations
 
 import string
 import unicodedata
+from difflib import SequenceMatcher
 from typing import NamedTuple
 
 # Lowercase letters that spoof Latin, applied after ``str.lower``.
-# Cyrillic, Greek, and Latin lookalikes sit in one table so a letter next
-# to a mapped Cyrillic character is not a clean scan.
 _CONFUSABLES = str.maketrans(
     {
         # Cyrillic
@@ -45,15 +44,20 @@ _CONFUSABLES = str.maketrans(
         # Greek
         "\u03b1": "a",  # α
         "\u03b9": "i",  # ι
+        "\u03ba": "k",  # κ
         "\u03bd": "v",  # ν
         "\u03bf": "o",  # ο
         "\u03c1": "p",  # ρ
+        # Armenian
+        "\u0578": "n",  # ո
+        "\u0585": "o",  # օ
         # Latin lookalikes
         "\u0131": "i",  # ı
         "\u0237": "j",  # ȷ
         "\u0251": "a",  # ɑ
         "\u0261": "g",  # ɡ
         "\u026a": "i",  # ɪ
+        "\u1d0f": "o",  # ᴏ
     }
 )
 
@@ -73,13 +77,21 @@ class FoldParts(NamedTuple):
 
 def _is_soft(char: str) -> bool:
     """True for a character that may be deleted or read as a space."""
-    if unicodedata.category(char) == "Cf":
+    code = ord(char)
+    if (
+        unicodedata.category(char) == "Cf"
+        or code in {0x034F, 0x17B4, 0x17B5}
+        or 0x180B <= code <= 0x180D
+        or code == 0x180F
+        or 0xFE00 <= code <= 0xFE0F
+        or 0xE0100 <= code <= 0xE01EF
+    ):
         return True
     return char.isspace() and char not in _HARD_SPACE
 
 
 def _fold(text: str) -> str:
-    """Casefold, compatibility-normalize, and map confusable letters.
+    """Lowercase, compatibility-normalize, and map confusable letters.
 
     NFKC turns a no-break space into a normal space, which then splits a
     word. Exotic spaces are marked as format characters first, so each one
@@ -91,9 +103,12 @@ def _fold(text: str) -> str:
     for char in text:
         if char == "\u0130":
             chars.append("I")
+        elif char in "\u03f2\u03f9":
+            # NFKC would turn the lunate form into an ordinary sigma.
+            chars.append("c")
         elif unicodedata.category(char) in {"Zl", "Zp"}:
             chars.append(" ")
-        elif char.isspace() and char not in _HARD_SPACE:
+        elif _is_soft(char):
             chars.append("\u200b")
         else:
             chars.append(char)
@@ -102,7 +117,7 @@ def _fold(text: str) -> str:
 
 
 def _collapse(text: str) -> str:
-    return " ".join(text.split())
+    return unicodedata.normalize("NFC", " ".join(text.split()))
 
 
 def fold_parts(text: str) -> FoldParts:
@@ -129,7 +144,7 @@ def fold_parts(text: str) -> FoldParts:
     return FoldParts(
         _collapse("".join(deleted_chars)),
         _collapse("".join(spaced_chars)),
-        "".join(skeleton),
+        unicodedata.normalize("NFD", "".join(skeleton)),
         has_soft,
     )
 
@@ -146,8 +161,13 @@ def match_keys(text: str) -> tuple[str, str]:
     return parts.deleted, parts.spaced
 
 
-def _decompose(folded: str) -> tuple[str, list[tuple[bool, bool]]]:
-    """Word-character skeleton and the gap before each character, plus the tail.
+class FoldLayout(NamedTuple):
+    skeleton: str
+    gaps: tuple[tuple[bool, bool], ...]
+
+
+def fold_layout(text: str) -> FoldLayout:
+    """Decomposed characters and the gap before each character, plus the tail.
 
     A gap is ``(has hard space, has soft character)``.
     """
@@ -155,7 +175,7 @@ def _decompose(folded: str) -> tuple[str, list[tuple[bool, bool]]]:
     gaps: list[tuple[bool, bool]] = []
     hard = False
     soft = False
-    for char in folded:
+    for char in unicodedata.normalize("NFD", _fold(text)):
         if _is_soft(char):
             soft = True
             continue
@@ -167,7 +187,7 @@ def _decompose(folded: str) -> tuple[str, list[tuple[bool, bool]]]:
         hard = False
         soft = False
     gaps.append((hard, soft))
-    return "".join(skeleton), gaps
+    return FoldLayout("".join(skeleton), tuple(gaps))
 
 
 def _emission(left: tuple[bool, bool], right: tuple[bool, bool]) -> str | None:
@@ -189,10 +209,8 @@ def resolved_words(left: str, right: str) -> list[str] | None:
     space cannot be deleted, so ``"the cat"`` does not match ``"thecat"``.
     ASCII punctuation at the ends of words is stripped, matching n-gram tokens.
     """
-    folded_left = _fold(left)
-    folded_right = _fold(right)
-    skeleton, left_gaps = _decompose(folded_left)
-    other, right_gaps = _decompose(folded_right)
+    skeleton, left_gaps = fold_layout(left)
+    other, right_gaps = fold_layout(right)
     if skeleton != other or len(left_gaps) != len(right_gaps):
         return None
     words: list[str] = []
@@ -203,12 +221,12 @@ def resolved_words(left: str, right: str) -> list[str] | None:
             if emission is None:
                 return None
             if emission == "space":
-                token = "".join(current).strip(string.punctuation)
+                token = unicodedata.normalize("NFC", "".join(current)).strip(string.punctuation)
                 if token:
                     words.append(token)
                 current = []
         current.append(char)
-    token = "".join(current).strip(string.punctuation)
+    token = unicodedata.normalize("NFC", "".join(current)).strip(string.punctuation)
     if token:
         words.append(token)
     return words
@@ -219,12 +237,69 @@ def format_compatible(left: str, right: str) -> bool:
     return resolved_words(left, right) is not None
 
 
+def _common_prefix_length(left: str, right: str) -> int:
+    for index, (a, b) in enumerate(zip(left, right)):
+        if a != b:
+            return index
+    return min(len(left), len(right))
+
+
+def aligned_readings(left: FoldLayout, right: FoldLayout) -> list[tuple[str, str]]:
+    """Resolve soft separators in shared spans, leaving text edits in place."""
+    if left > right:
+        return [(b, a) for a, b in aligned_readings(right, left)]
+    a, a_gaps = left
+    b, b_gaps = right
+    a_choices = list(a_gaps)
+    b_choices = list(b_gaps)
+
+    # Match the shared ends directly. SequenceMatcher's repetition heuristic
+    # can miss an entire common suffix after an edit to a repetitive row.
+    prefix = _common_prefix_length(a, b)
+    suffix = _common_prefix_length(a[prefix:][::-1], b[prefix:][::-1])
+    a_end, b_end = len(a) - suffix, len(b) - suffix
+    blocks = [(0, 0, prefix)]
+    blocks.extend(
+        (prefix + i, prefix + j, size)
+        for i, j, size in SequenceMatcher(
+            None, a[prefix:a_end], b[prefix:b_end]
+        ).get_matching_blocks()
+    )
+    blocks.append((a_end, b_end, suffix))
+    for i, j, size in blocks:
+        if not size:
+            continue
+        for offset in range(size + 1):
+            ah, aso = a_gaps[i + offset]
+            bh, bso = b_gaps[j + offset]
+            if aso and not ah and (bh or not bso):
+                a_choices[i + offset] = (bh, False)
+            if bso and not bh and (ah or not aso):
+                b_choices[j + offset] = (ah, False)
+
+    def render(chars: str, gaps: list[tuple[bool, bool]], spaces: bool) -> str:
+        return _collapse(
+            "".join(
+                (" " if hard or (spaces and soft) else "") + char
+                for char, (hard, soft) in zip(chars, gaps)
+            )
+        )
+
+    return list(
+        dict.fromkeys(
+            (render(a, a_choices, spaces), render(b, b_choices, spaces)) for spaces in (False, True)
+        )
+    )
+
+
 def comparison_token(word: str) -> str:
     """Identity of one whitespace token after the scan fold.
 
-    Format characters and exotic spaces disappear. ASCII punctuation at the
-    edges disappears, matching the n-gram token. Case and confusable letters
-    fold. Two tokens with the same key are not a visible change.
+    Case and confusable letters fold, and soft separators disappear. Edge
+    punctuation is ignored except for a sign directly before a number.
     """
-    chars = [char for char in _fold(word) if not _is_soft(char) and not char.isspace()]
-    return "".join(chars).strip(string.punctuation)
+    folded = match_keys(word)[0]
+    signed = folded.lstrip(string.punctuation.replace("-", "").replace("+", ""))
+    if signed.startswith(("-", "+")) and signed[1:2].isdecimal():
+        return signed.rstrip(string.punctuation)
+    return folded.strip(string.punctuation)

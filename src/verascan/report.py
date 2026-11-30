@@ -38,6 +38,7 @@ class MatchRecord:
     score: float
     method: str  # "exact" | "ngram" | "fuzzy" | "semantic"
     diff: str | None = None  # word-level diff HTML (populated by report)
+    raw_score: float | None = None  # unrounded score used for cutoff comparisons, when available
 
 
 def _steps_to_opcodes(
@@ -63,7 +64,7 @@ def _steps_to_opcodes(
 
 
 def _token_keys(words: list[str]) -> list[str]:
-    """Fold each whitespace token the way exact and n-gram compare it."""
+    """Fold each whitespace token for the review diff."""
     return [comparison_token(word) for word in words]
 
 
@@ -147,18 +148,28 @@ def _surplus_opcodes(
                 opcodes.append(("equal", start, index, 0, 0))
         return opcodes
     if b_covers_a and not a_covers_b:
-        budget = b_counts - a_counts
-        opcodes = [("equal", 0, len(a_keys), 0, 0)] if a_keys else []
-        index = 0
-        while index < len(b_keys):
-            if budget[b_keys[index]] > 0:
-                start = index
-                while index < len(b_keys) and budget[b_keys[index]] > 0:
-                    budget[b_keys[index]] -= 1
-                    index += 1
-                opcodes.append(("insert", len(a_keys), len(a_keys), start, index))
+        # When the training words still occur in order, use that alignment to
+        # locate inserted copies of a word that also appears elsewhere.
+        steps: list[tuple[int, int, int]] = []
+        matched = 0
+        for index, key in enumerate(b_keys):
+            if matched < len(a_keys) and key == a_keys[matched]:
+                steps.append((0, matched, index))
+                matched += 1
             else:
-                index += 1
+                steps.append((3, matched, index))
+        if matched == len(a_keys):
+            return _steps_to_opcodes(steps)
+
+        # For a rotation, keep shared words unmarked in their evaluation order.
+        opcodes = []
+        for index, key in enumerate(b_keys):
+            tag = "equal_eval" if a_counts[key] > 0 else "insert"
+            a_counts[key] -= 1
+            if opcodes and opcodes[-1][0] == tag:
+                opcodes[-1] = (tag, 0, 0, opcodes[-1][3], index + 1)
+            else:
+                opcodes.append((tag, 0, 0, index, index + 1))
         return opcodes
     return None
 
@@ -338,6 +349,8 @@ def _word_diff_html(a: str, b: str) -> str:
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
             parts.append(" ".join(a_words[i1:i2]))
+        elif tag == "equal_eval":
+            parts.append(" ".join(b_words[j1:j2]))
         elif tag == "replace":
             parts.append(
                 f"<del>{' '.join(a_words[i1:i2])}</del> <ins>{' '.join(b_words[j1:j2])}</ins>"
@@ -423,8 +436,12 @@ class ContaminationReport:
     # ---- query helpers -------------------------------------------------- #
 
     def flagged(self, *, min_score: float = 0.0) -> list[MatchRecord]:
-        """Return matches at or above *min_score*."""
-        return [m for m in self.matches if m.score >= min_score]
+        """Return matches at or above *min_score*, using the raw fuzzy estimate when available."""
+        return [
+            m
+            for m in self.matches
+            if (m.score if m.raw_score is None else m.raw_score) >= min_score
+        ]
 
     @property
     def total_matches(self) -> int:
@@ -522,6 +539,7 @@ class ContaminationReport:
                     "train_text": m.train_text,
                     "score": m.score,
                     "method": m.method,
+                    **({"raw_score": m.raw_score} if m.raw_score is not None else {}),
                 }
                 for m in self.matches
             ],

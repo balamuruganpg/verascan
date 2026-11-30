@@ -118,6 +118,8 @@ def _diff(train: str, eval_text: str) -> str:
     for tag, i, j, k, end in opcodes:
         if tag == "equal":
             parts.append(_render_span(train, train_spans, i, j))
+        if tag == "equal_eval":
+            parts.append(_render_span(eval_text, eval_spans, k, end))
         if tag in {"delete", "replace"}:
             parts.append(
                 '<font color="#9f1239" backColor="#ffe4e6">'

@@ -12,15 +12,25 @@ Inspired by the LLMSanitize ``gpt3`` open-data method
 from __future__ import annotations
 
 import string
+import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Iterator
+from functools import cached_property, lru_cache
 
 from tqdm import tqdm
 
-from verascan.normalize import fold_parts, match_keys, resolved_words
+from verascan.normalize import (
+    FoldLayout,
+    aligned_readings,
+    fold_layout,
+    fold_parts,
+    match_keys,
+)
 from verascan.report import MatchRecord
 
 _DEFAULT_N = 13
 _DEFAULT_MAX_COUNT = 10
+_DROP_ASCII_PUNCT = str.maketrans("", "", string.punctuation)
 
 
 def _clean_text(text: str) -> str:
@@ -66,22 +76,145 @@ def _reading_words(reading: str) -> list[str]:
 
 def _gram_readings(text: str, n: int) -> list[list[str]]:
     """N-grams from each distinct fold reading, preserving repeated grams."""
-    readings: list[list[str]] = []
-    seen: set[str] = set()
-    for reading in match_keys(text):
-        if reading in seen:
-            continue
-        seen.add(reading)
-        grams = _grams_from_words(_reading_words(reading), n)
-        if grams:
-            readings.append(grams)
-    return readings
+    return _grams_for_keys(match_keys(text), n)
+
+
+def _grams_for_keys(keys: tuple[str, str], n: int) -> list[list[str]]:
+    return [
+        grams
+        for reading in dict.fromkeys(keys)
+        if (grams := _grams_from_words(_reading_words(reading), n))
+    ]
 
 
 def _word_ngrams(text: str, n: int) -> list[str]:
     """Return ordered word *n*-grams from cleaned *text* (may be empty)."""
     readings = _gram_readings(text, n)
     return readings[0] if readings else []
+
+
+def _gram_in_layout(words: list[str], layout: FoldLayout) -> bool:
+    """Check whether the row can emit these words consecutively.
+
+    A hard gap can split words, and a soft gap can split them or disappear.
+    ASCII edge punctuation and standalone punctuation tokens are discarded,
+    just as they are in the global readings.
+    """
+    chars, gaps = layout
+
+    def has_boundary(index: int) -> bool:
+        return any(gaps[index])
+
+    first = words[0]
+    start = chars.find(first)
+    while start >= 0:
+        left = start
+        while left > 0 and not has_boundary(left) and chars[left - 1] in string.punctuation:
+            left -= 1
+        if left == 0 or has_boundary(left):
+            cursor = start
+            for word in words:
+                end = cursor + len(word)
+                if not chars.startswith(word, cursor) or any(
+                    hard for hard, _ in gaps[cursor + 1 : end]
+                ):
+                    break
+                cursor = end
+                boundary = has_boundary(cursor)
+                while cursor < len(chars) and chars[cursor] in string.punctuation:
+                    cursor += 1
+                    boundary |= has_boundary(cursor)
+                if cursor < len(chars) and not boundary:
+                    break
+            else:
+                return True
+        start = chars.find(first, start + 1)
+    return False
+
+
+class _NgramIndex:
+    """Index the global readings and check mixed training readings on demand."""
+
+    def __init__(self, texts: list[str], n: int, show_progress: bool) -> None:
+        self.n = n
+        self.parts = [
+            fold_parts(text)
+            for text in tqdm(texts, desc="N-gram train", disable=not show_progress, leave=False)
+        ]
+        self.global_rows: dict[str, set[int]] = defaultdict(set)
+        for index, parts in enumerate(self.parts):
+            for grams in _grams_for_keys((parts.deleted, parts.spaced), n):
+                for gram in set(grams):
+                    self.global_rows[gram].add(index)
+        self.has_soft = any(parts.has_soft for parts in self.parts)
+        self.layout = lru_cache(maxsize=256)(lambda index: fold_layout(texts[index]))
+        self.postings = lru_cache(maxsize=8192)(self._postings)
+
+    def _anchors(self, skeleton: str) -> Iterator[str]:
+        chars = skeleton.translate(_DROP_ASCII_PUNCT)
+        size = min(self.n, 5)
+        return (chars[i : i + size] for i in range(len(chars) - size + 1))
+
+    @cached_property
+    def _by_anchor(self) -> dict[str, set[int]]:
+        # Every n-gram contains at least n non-ASCII-punctuation characters.
+        # These shorter anchors narrow the search without choosing any gaps.
+        index: dict[str, set[int]] = defaultdict(set)
+        for row, parts in enumerate(self.parts):
+            for anchor in set(self._anchors(parts.skeleton)):
+                index[anchor].add(row)
+        return index
+
+    def _postings(self, gram: str) -> set[int]:
+        rows = self.global_rows.get(gram, set())
+        if not self.has_soft:
+            return rows
+        decomposed = unicodedata.normalize("NFD", gram)
+        anchors = self._anchors(decomposed.replace(" ", ""))
+        candidates = min((self._by_anchor.get(anchor, set()) for anchor in anchors), key=len)
+        words = decomposed.split()
+        return rows | {
+            index
+            for index in candidates - rows
+            if self.parts[index].has_soft and _gram_in_layout(words, self.layout(index))
+        }
+
+    def readings(self, text: str) -> Iterator[tuple[int | None, list[str]]]:
+        parts = fold_parts(text)
+        keys = (parts.deleted, parts.spaced)
+        for grams in _grams_for_keys(keys, self.n):
+            yield None, grams
+        if not parts.has_soft or not self.parts:
+            return
+        candidates: set[int] = set()
+        for anchor in set(self._anchors(parts.skeleton)):
+            candidates.update(self._by_anchor.get(anchor, ()))
+        layout = fold_layout(text)
+        for index in sorted(candidates):
+            readings = {right for _, right in aligned_readings(self.layout(index), layout)}
+            for reading in sorted(readings.difference(keys)):
+                grams = _grams_from_words(_reading_words(reading), self.n)
+                if grams:
+                    yield index, grams
+
+
+def _capped_eval_indexes(
+    train_texts: list[str], eval_texts: list[str], n: int, max_count: int
+) -> set[int]:
+    if len(train_texts) < max_count:
+        return set()
+    index = _NgramIndex(train_texts, n, show_progress=False)
+    flagged: set[int] = set()
+    for eval_idx, text in enumerate(eval_texts):
+        for train_idx, grams in index.readings(text):
+            if any(
+                len(rows := index.postings(gram)) >= max_count
+                and (train_idx is None or train_idx in rows)
+                for gram in set(grams)
+            ):
+                flagged.add(eval_idx)
+                break
+    return flagged
 
 
 def find_ngram_matches(
@@ -123,84 +256,41 @@ def find_ngram_matches(
     if min_collisions < 1:
         raise ValueError(f"min_collisions must be >= 1, got {min_collisions}")
 
-    # ngram → document frequency + list of train indices containing it
-    doc_freq: Counter[str] = Counter()
-    ngram_to_train: dict[str, list[int]] = defaultdict(list)
-    train_ngram_sets: list[set[str]] = []
-    by_skeleton: dict[str, list[int]] = defaultdict(list)
-    train_soft: list[bool] = []
-
-    for idx, text in enumerate(
-        tqdm(train_texts, desc="N-gram train", disable=not show_progress, leave=False)
-    ):
-        grams: set[str] = set()
-        for reading in _gram_readings(text, n):
-            grams.update(reading)
-        train_ngram_sets.append(grams)
-        for gram in grams:
-            doc_freq[gram] += 1
-            ngram_to_train[gram].append(idx)
-        parts = fold_parts(text)
-        train_soft.append(parts.has_soft)
-        by_skeleton[parts.skeleton].append(idx)
-
-    # Drop too-frequent grams (keep only informative collisions).
-    retained: set[str] = {g for g, c in doc_freq.items() if c < max_count}
-
-    def _best_scores(gram_lists: list[list[str]]) -> dict[int, tuple[int, int]]:
-        """Best ``(overlap, total)`` per training row across fold readings."""
-        best: dict[int, tuple[int, int]] = {}
-        for eval_grams in gram_lists:
-            if not eval_grams:
-                continue
-            shared_counts: Counter[int] = Counter()
-            for gram in eval_grams:
-                if gram not in retained:
-                    continue
-                for train_idx in ngram_to_train[gram]:
-                    shared_counts[train_idx] += 1
-            eval_unique = set(eval_grams)
-            for train_idx, collisions in shared_counts.items():
-                if collisions < min_collisions:
-                    continue
-                train_retained = train_ngram_sets[train_idx] & retained
-                overlap = len(eval_unique & train_retained)
-                total = len(eval_unique)
-                previous = best.get(train_idx)
-                if total > 0 and (previous is None or overlap / total > previous[0] / previous[1]):
-                    best[train_idx] = (overlap, total)
-        return best
-
+    if not eval_texts or len(train_texts) == 0 or max_count == 1:
+        return []
+    index = _NgramIndex(train_texts, n, show_progress)
     matches: list[MatchRecord] = []
     for eval_idx, eval_text in enumerate(
         tqdm(eval_texts, desc="N-gram scan", disable=not show_progress, leave=False)
     ):
-        gram_lists = _gram_readings(eval_text, n)
-        # A copy exact already scores at 1 may only agree after each soft
-        # character picks its own reading. Score that resolved word sequence
-        # against the frequency cap like any other gram list.
-        parts = fold_parts(eval_text)
-        for train_idx in by_skeleton.get(parts.skeleton, ()):
-            if not parts.has_soft and not train_soft[train_idx]:
-                continue
-            words = resolved_words(train_texts[train_idx], eval_text)
-            if words is None:
-                continue
-            resolved = _grams_from_words(words, n)
-            if resolved:
-                gram_lists.append(resolved)
-        if not gram_lists or not retained:
-            continue
-        for train_idx, (overlap, total) in _best_scores(gram_lists).items():
+        best: dict[int, float] = {}
+        for restricted_row, grams in index.readings(eval_text):
+            overlap: Counter[int] = Counter()
+            collisions: Counter[int] = Counter()
+            counts = Counter(grams)
+            for gram, occurrences in counts.items():
+                rows = index.postings(gram)
+                if len(rows) >= max_count:
+                    continue
+                if restricted_row is not None:
+                    rows = {restricted_row} if restricted_row in rows else set()
+                for train_idx in rows:
+                    overlap[train_idx] += 1
+                    collisions[train_idx] += occurrences
+            for train_idx, count in overlap.items():
+                if collisions[train_idx] >= min_collisions:
+                    score = _stored_overlap(count, len(counts))
+                    best[train_idx] = max(best.get(train_idx, 0.0), score)
+
+        for train_idx, score in sorted(best.items()):
             matches.append(
                 MatchRecord(
                     eval_index=eval_idx,
                     train_index=train_idx,
                     eval_text=eval_text,
                     train_text=train_texts[train_idx],
-                    score=_stored_overlap(overlap, total),
+                    score=score,
                     method="ngram",
                 )
             )
-
     return matches

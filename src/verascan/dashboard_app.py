@@ -47,7 +47,16 @@ except (OSError, ValueError) as exc:
     st.error(f"Cannot open report: {exc}")
     st.stop()
 
-columns = ["eval_index", "train_index", "method", "benchmark", "score", "eval_text", "train_text"]
+columns = [
+    "eval_index",
+    "train_index",
+    "method",
+    "benchmark",
+    "score",
+    "raw_score",
+    "eval_text",
+    "train_text",
+]
 frame = pd.DataFrame(data["matches"]).reindex(columns=columns)
 frame["benchmark"] = frame["benchmark"].fillna("custom")
 flagged, rate, status = report_metrics(data)
@@ -195,7 +204,7 @@ else:
     filtered = frame.loc[
         frame["method"].isin(selected_methods)
         & frame["benchmark"].isin(selected_benchmarks)
-        & (frame["score"] >= min_score)
+        & (frame["raw_score"].fillna(frame["score"]) >= min_score)
     ]
     if query:
         filtered = filtered.loc[

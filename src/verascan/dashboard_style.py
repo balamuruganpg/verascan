@@ -59,7 +59,9 @@ def match_table_html(rows: list[dict[str, Any]]) -> str:
         clamped = max(0.0, min(1.0, score))
         # A score below 1 must stay visibly short of a full bar. Rounding
         # 0.995 and 0.9999 both land on 100, next to labels that are not 1.
-        bar = 100 if clamped >= 1.0 else min(99, round(clamped * 100))
+        bar = round(clamped * 100)
+        if 0 < clamped < 1:
+            bar = max(1, min(99, bar))
         evaluation, training = int(row["eval_index"]), int(row["train_index"])
         cells = {
             key: html.escape(str(row[key]))

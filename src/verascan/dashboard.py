@@ -49,6 +49,12 @@ def load_report(path: str) -> dict[str, Any]:
         score = match.get("score")
         if not isinstance(score, (int, float)) or not math.isfinite(score) or not -1 <= score <= 1:
             raise ValueError("Invalid report match score: expected a number between -1 and 1.")
+        if "raw_score" in match:
+            raw = match["raw_score"]
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 <= raw <= 1:
+                raise ValueError(
+                    "Invalid report match raw_score: expected a number between 0 and 1."
+                )
         if "benchmark" in match and not isinstance(match["benchmark"], str):
             raise ValueError("Invalid report match benchmark: expected text.")
     if "threshold" in data:

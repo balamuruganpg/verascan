@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-11-30
+
+### Fixed
+
+- **X1–X2.** Semantic containment requires six model tokens and two lexical
+  words. Tokenizer-ignored characters and punctuation-only tokens cannot
+  satisfy the word floor. The one-edit rescue uses the same floor for the
+  source span and compares words by their tokenizer IDs. A five-token
+  verbatim span stays on the embedding path.
+- **X3.** Split-passage matching finds covers that use multiple training rows
+  even when one row contains several of the pieces. Reordering the training
+  rows preserves the eligible pairs and scores.
+- **X4–X6.** Lexical matching folds additional Armenian, Latin, and Greek
+  lookalikes and treats invisible marks such as the combining grapheme joiner
+  and variation selectors as soft separators. Deleting a soft separator
+  between a base letter and an accent restores canonical composition.
+- **X7–X8.** Fuzzy and n-gram matching resolve mixed separator roles around
+  substantive edits. N-gram matching reads mixed separators on either side
+  and resolves each pair independently. The document frequency cap still
+  applies across training rows.
+- **X9–X11.** Split residuals use the n-gram tokenizer for short rows and check
+  every separator reading for capped grams. When short near-copies and
+  capped grams both remain, the split reports both rates.
+- **X12–X13.** HTML, PDF, and dashboard diffs show insertions where they occur
+  and preserve a sign directly before a number.
+- **X14.** Fuzzy matches retain their unrounded MinHash estimate for the
+  Python and dashboard score filters. Reports keep the existing rounded
+  scores, and older JSON reports continue to filter by their saved score.
+- **X15.** Every positive dashboard score has a visible bar, and only a
+  score of 1 fills it.
+
 ## [0.6.5] - 2026-11-29
 
 ### Fixed

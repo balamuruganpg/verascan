@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 from verascan.engines.exact import find_exact_matches
 from verascan.engines.fuzzy import find_fuzzy_matches
@@ -165,16 +166,7 @@ def check(
         )
         # Remap eval_index back to original positions.
         for match in fuzzy_matches:
-            all_matches.append(
-                MatchRecord(
-                    eval_index=idx_map[match.eval_index],
-                    train_index=match.train_index,
-                    eval_text=match.eval_text,
-                    train_text=match.train_text,
-                    score=match.score,
-                    method=match.method,
-                )
-            )
+            all_matches.append(replace(match, eval_index=idx_map[match.eval_index]))
 
     # --- semantic -------------------------------------------------------- #
     if "semantic" in methods_list:

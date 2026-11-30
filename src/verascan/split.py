@@ -293,31 +293,6 @@ def _split_loaded(
     return train_data, eval_data, summary
 
 
-def _capped_eval_indexes(
-    train_texts: list[str],
-    eval_texts: list[str],
-    ngram_n: int,
-    ngram_max_count: int,
-) -> set[int]:
-    """Eval rows that share a training gram dropped by the frequency cap."""
-    from collections import Counter
-
-    from verascan.engines.ngram import _word_ngrams
-
-    doc_freq: Counter[str] = Counter()
-    for text in train_texts:
-        for gram in set(_word_ngrams(text, ngram_n)):
-            doc_freq[gram] += 1
-    capped = {gram for gram, count in doc_freq.items() if count >= ngram_max_count}
-    if not capped:
-        return set()
-    shared: set[int] = set()
-    for index, text in enumerate(eval_texts):
-        if set(_word_ngrams(text, ngram_n)) & capped:
-            shared.add(index)
-    return shared
-
-
 def _ngram_blind_residual(
     texts: list[str],
     train_indices: list[int],
@@ -327,80 +302,70 @@ def _ngram_blind_residual(
     ngram_max_count: int,
     threshold: float,
 ) -> str | None:
-    """Describe overlap an n-gram split cannot see.
-
-    N-gram overlap needs ``ngram_n`` words, and a gram that appears in at
-    least ``ngram_max_count`` training rows is dropped before scoring. Either
-    blind spot can leave copies in both splits. Rows that share one capped
-    gram are not exact copies, so an exact rematch alone reports nothing.
-    A short exact copy used to return before that cap was named. A short
-    near-copy has no gram and is not verbatim, so neither warning used to
-    fire. The scan has already moved every pair the selected methods can see.
-    """
+    """Describe residual overlap below the word floor or above the frequency cap."""
     if not train_indices or not eval_indices:
         return None
     from verascan.engines.exact import find_exact_matches
-    from verascan.engines.ngram import _word_ngrams
+    from verascan.engines.fuzzy import find_fuzzy_matches
+    from verascan.engines.ngram import _capped_eval_indexes, _gram_readings
 
     train_texts = [texts[index] for index in train_indices]
     eval_texts = [texts[index] for index in eval_indices]
+    capped = _capped_eval_indexes(train_texts, eval_texts, ngram_n, ngram_max_count)
     cap_reason = f"ngram dropped grams appearing in at least {ngram_max_count} training rows"
+    short_reason = f"ngram cannot compare rows shorter than {ngram_n} words"
+
+    def percent(indices: set[int]) -> str:
+        return format_contamination_rate(
+            calculate_contamination_rate(len(indices), len(eval_texts))
+        )
+
+    messages: list[str] = []
+    exact_indices: set[int] = set()
     if set(methods) == {"ngram"}:
         exact = find_exact_matches(train_texts, eval_texts, show_progress=False)
-        if exact:
-            flagged = len({match.eval_index for match in exact})
-            shown = format_contamination_rate(
-                calculate_contamination_rate(flagged, len(eval_texts))
+        exact_indices = {match.eval_index for match in exact}
+        short_exact = any(
+            not _gram_readings(match.train_text, ngram_n)
+            or not _gram_readings(match.eval_text, ngram_n)
+            for match in exact
+        )
+        reasons = [short_reason] if short_exact else []
+        if capped:
+            reasons.append(cap_reason)
+        if exact_indices and reasons:
+            messages.append(
+                f"{percent(exact_indices)} verbatim overlap remains; " + ", and ".join(reasons)
             )
-            short = False
-            long = False
-            for match in exact:
-                if not _word_ngrams(match.train_text, ngram_n) or not _word_ngrams(
-                    match.eval_text, ngram_n
-                ):
-                    short = True
-                else:
-                    long = True
-            # Near-copies are not in ``exact``. Name the cap once when a long
-            # verbatim row or a dropped shared gram is still in the split.
-            capped = _capped_eval_indexes(train_texts, eval_texts, ngram_n, ngram_max_count)
-            reasons: list[str] = []
-            if short:
-                reasons.append(f"ngram cannot compare rows shorter than {ngram_n} words")
-            if long or capped:
-                reasons.append(cap_reason)
-            if reasons:
-                detail = reasons[0] if len(reasons) == 1 else ", and ".join(reasons)
-                return f"{shown} verbatim overlap remains; {detail}"
 
-    capped = _capped_eval_indexes(train_texts, eval_texts, ngram_n, ngram_max_count)
-    if capped:
-        shown = format_contamination_rate(
-            calculate_contamination_rate(len(capped), len(eval_texts))
-        )
-        if "ngram" in methods:
-            return f"{shown} n-gram overlap remains; {cap_reason}"
-        return (
-            f"{shown} n-gram overlap remains; "
-            f"retained rows share an n-gram appearing in at least {ngram_max_count} training rows"
-        )
+    if capped and (not messages or not capped.issubset(exact_indices)):
+        if "ngram" not in methods:
+            cap_reason = (
+                "retained rows share an n-gram appearing in at least "
+                f"{ngram_max_count} training rows"
+            )
+        messages.append(f"{percent(capped)} n-gram overlap remains; {cap_reason}")
 
-    # Twelve-word near-copies have no 13-gram and are not exact. Fuzzy was
-    # not one of the methods that just ran, so the split still holds them.
-    # The default exact+fuzzy split must not take this path.
-    if "ngram" not in methods or "fuzzy" in methods or "semantic" in methods:
-        return None
-    short_rows = [text for text in eval_texts if len(text.split()) < ngram_n]
-    if not short_rows:
-        return None
-    from verascan.engines.fuzzy import find_fuzzy_matches
+    if "ngram" in methods and not {"fuzzy", "semantic"}.intersection(methods):
+        short_eval: list[int] = []
+        long_eval: list[int] = []
+        for index, text in enumerate(eval_texts):
+            if index in exact_indices:
+                continue
+            group = long_eval if _gram_readings(text, ngram_n) else short_eval
+            group.append(index)
+        short_train = [text for text in train_texts if not _gram_readings(text, ngram_n)]
+        near: set[int] = set()
+        for training, indices in ((train_texts, short_eval), (short_train, long_eval)):
+            if training and indices:
+                fuzzy = find_fuzzy_matches(
+                    training,
+                    [eval_texts[i] for i in indices],
+                    threshold=threshold,
+                    show_progress=False,
+                )
+                near.update(indices[match.eval_index] for match in fuzzy)
+        if near:
+            messages.append(f"{percent(near)} near-duplicate overlap remains; {short_reason}")
 
-    fuzzy = find_fuzzy_matches(train_texts, short_rows, threshold=threshold, show_progress=False)
-    if not fuzzy:
-        return None
-    flagged = len({match.eval_index for match in fuzzy})
-    shown = format_contamination_rate(calculate_contamination_rate(flagged, len(eval_texts)))
-    return (
-        f"{shown} near-duplicate overlap remains; "
-        f"ngram cannot compare rows shorter than {ngram_n} words"
-    )
+    return " | ".join(messages) if messages else None
