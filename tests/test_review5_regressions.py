@@ -101,7 +101,7 @@ def semantic_stub(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
         def __init__(self, name: str) -> None:
             self.name = name
             self.max_seq_length = 256
-            self.tokenizer = _Tokenizer()
+            self.tokenizer = state.get("tokenizer", _Tokenizer())
 
         def encode(self, texts: list[str], **_kwargs: object) -> np.ndarray:
             encoder = state["encode"]
@@ -385,8 +385,8 @@ def test_short_exact_copy_does_not_hide_capped_long_near_copies(tmp_path: Path) 
     assert result.exit_code == 0, result.output
     assert (
         "Residual leakage: 50.0% verbatim overlap remains; "
-        "ngram cannot compare rows shorter than 13 words, and "
-        "ngram dropped grams appearing in at least 10 training rows"
+        "ngram cannot compare rows shorter than 13 words | "
+        "50.0% n-gram overlap remains; ngram dropped grams appearing in at least 10 training rows"
     ) in result.stdout
 
     train, evaluation = verascan.split(

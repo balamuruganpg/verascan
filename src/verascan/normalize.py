@@ -9,6 +9,7 @@ agrees.
 
 from __future__ import annotations
 
+import re
 import string
 import unicodedata
 from difflib import SequenceMatcher
@@ -51,6 +52,13 @@ _CONFUSABLES = str.maketrans(
         # Armenian
         "\u0578": "n",  # ո
         "\u0585": "o",  # օ
+        # Cherokee
+        "\uab70": "d",  # ꭰ, lowercase of Ꭰ
+        "\uab7a": "a",  # ꭺ, lowercase of Ꭺ
+        "\uabaf": "c",  # ꮯ, lowercase of Ꮯ
+        # Hebrew and Canadian Syllabics
+        "\u05e1": "o",  # ס
+        "\u1455": "c",  # ᑕ
         # Latin lookalikes
         "\u0131": "i",  # ı
         "\u0237": "j",  # ȷ
@@ -64,6 +72,11 @@ _CONFUSABLES = str.maketrans(
 # ASCII whitespace stays a real word boundary. Every other space can also
 # sit inside a word (no-break, thin, figure, ideographic).
 _HARD_SPACE = frozenset(" \t\n\r\v\f")
+_SOFT_MARKS = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
+
+_NUMBER_PREFIX = re.compile(r"[+\-−]?\.?\d")
+_NUMBER_LEADING_PUNCT = string.punctuation.translate(str.maketrans("", "", "-+."))
+_NUMBER_TRAILING_PUNCT = string.punctuation.replace("%", "")
 
 
 class FoldParts(NamedTuple):
@@ -80,7 +93,7 @@ def _is_soft(char: str) -> bool:
     code = ord(char)
     if (
         unicodedata.category(char) == "Cf"
-        or code in {0x034F, 0x17B4, 0x17B5}
+        or char in _SOFT_MARKS
         or 0x180B <= code <= 0x180D
         or code == 0x180F
         or 0xFE00 <= code <= 0xFE0F
@@ -169,13 +182,15 @@ class FoldLayout(NamedTuple):
 def fold_layout(text: str) -> FoldLayout:
     """Decomposed characters and the gap before each character, plus the tail.
 
-    A gap is ``(has hard space, has soft character)``.
+    A gap is ``(has hard space, has soft character)``. Combining marks
+    within a word are ordered as if the intervening soft gaps were deleted.
     """
     skeleton: list[str] = []
     gaps: list[tuple[bool, bool]] = []
     hard = False
     soft = False
-    for char in unicodedata.normalize("NFD", _fold(text)):
+    decomposed = unicodedata.normalize("NFD", _fold(text))
+    for char in decomposed:
         if _is_soft(char):
             soft = True
             continue
@@ -187,6 +202,19 @@ def fold_layout(text: str) -> FoldLayout:
         hard = False
         soft = False
     gaps.append((hard, soft))
+
+    # NFD alone cannot reorder marks across a soft separator. Order each
+    # run of marks while keeping the original slots for its optional gaps.
+    if not decomposed.isascii():
+        start = 0
+        for end, char in enumerate(skeleton):
+            combining = unicodedata.combining(char)
+            if not combining or gaps[end][0]:
+                if end - start > 1:
+                    skeleton[start:end] = sorted(skeleton[start:end], key=unicodedata.combining)
+                start = end if combining else end + 1
+        if len(skeleton) - start > 1:
+            skeleton[start:] = sorted(skeleton[start:], key=unicodedata.combining)
     return FoldLayout("".join(skeleton), tuple(gaps))
 
 
@@ -272,9 +300,11 @@ def aligned_readings(left: FoldLayout, right: FoldLayout) -> list[tuple[str, str
         for offset in range(size + 1):
             ah, aso = a_gaps[i + offset]
             bh, bso = b_gaps[j + offset]
-            if aso and not ah and (bh or not bso):
+            # An edit can align one gap at the ends of two blocks. A real
+            # word break takes precedence over a no-gap alignment there.
+            if aso and not ah and (bh or (not bso and not a_choices[i + offset][0])):
                 a_choices[i + offset] = (bh, False)
-            if bso and not bh and (ah or not aso):
+            if bso and not bh and (ah or (not aso and not b_choices[j + offset][0])):
                 b_choices[j + offset] = (ah, False)
 
     def render(chars: str, gaps: list[tuple[bool, bool]], spaces: bool) -> str:
@@ -296,10 +326,11 @@ def comparison_token(word: str) -> str:
     """Identity of one whitespace token after the scan fold.
 
     Case and confusable letters fold, and soft separators disappear. Edge
-    punctuation is ignored except for a sign directly before a number.
+    punctuation is ignored, while numeric signs, leading decimal points,
+    and percent signs keep their meaning.
     """
     folded = match_keys(word)[0]
-    signed = folded.lstrip(string.punctuation.replace("-", "").replace("+", ""))
-    if signed.startswith(("-", "+")) and signed[1:2].isdecimal():
-        return signed.rstrip(string.punctuation)
+    number = folded.lstrip(_NUMBER_LEADING_PUNCT).rstrip(_NUMBER_TRAILING_PUNCT)
+    if _NUMBER_PREFIX.match(number):
+        return number
     return folded.strip(string.punctuation)

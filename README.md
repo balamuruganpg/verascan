@@ -338,27 +338,29 @@ audit_report.by_benchmark()  # Matching pairs grouped by benchmark.
 ```
 
 Each `MatchRecord` has `eval_index`, `train_index`, `eval_text`, `train_text`,
-`score` and `method`. Since 0.6.6, fuzzy matches also carry `raw_score`, the
-unrounded estimate used by `report.flagged(min_score=...)` and the dashboard
-minimum-similarity filter. Older reports use their saved `score`. JSON audit
-exports also associate matches with benchmarks.
+`score` and `method`. In 0.6.7, both fuzzy and semantic matches also carry
+`raw_score`, the unrounded value used by `report.flagged(min_score=...)` and
+the dashboard minimum-similarity filter. HTML, PDF, and dashboard labels show
+that value with enough digits to recover the cutoff. Reports without
+`raw_score` use their saved `score`. JSON audit exports also associate matches
+with benchmarks.
 
 ## Interpreting the result
 
 - **Similarity is evidence to review.** Scores are method-specific: exact matches
   score `1.0`; fuzzy matching uses Jaccard similarity; semantic matching uses
-  cosine similarity. A semantic score of `1.0` means the compared passages agree.
+  cosine similarity. Identical semantic inputs meet a cutoff of `1.0`.
   A verbatim passage inside a longer document scores `0.9999` when it meets the
   six-token and two-lexical-word minimum. A five-token verbatim span uses the
-  embedding score. The printed match label is never below the stored score.
-  These scores describe similarity evidence for review.
+  embedding score. Split-passage pieces each need two lexical words that emit
+  model tokens.
 - **A clean report has a scope.** It applies to the supplied examples, methods,
   model and threshold. It does not prove that a larger corpus has no leakage.
 - **Short text changes detection behavior.** Word n-gram matching needs at least
-  `ngram_n` words after removing punctuation-only tokens. An n-gram-only split
-  reports short near-copies and grams the frequency cap dropped across separator
-  readings. Both warnings appear when both kinds of overlap remain. The fuzzy
-  engine falls back to exact matching on very short text.
+  `ngram_n` words after removing Unicode punctuation-only tokens. An n-gram-only
+  split reports separate rates for short verbatim copies, short near-copies,
+  and overlap affected by the gram frequency cap. The fuzzy engine falls back
+  to exact matching on very short text.
 - **The default embedding model targets English.** Choose a suitable multilingual
   `model_name` when comparing other languages.
 - **Control large runs.** HF split slices can bound loading; local files and dataset

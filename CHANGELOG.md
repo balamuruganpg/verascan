@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-01
+
+### Fixed
+
+- **Y1–Y3.** Semantic one-edit matching uses model word boundaries around
+  punctuation. Split pieces require two lexical words that emit model tokens,
+  and each evaluation row receives its own split-cover work budget.
+- **Y4–Y8.** Lexical matching folds additional Cherokee, Hebrew, and Canadian
+  Syllabics lookalikes and treats Hangul fillers and the Braille blank as soft
+  separators. Mixed readings retain canonical accent order and word boundaries
+  around edits, including when n-grams strip parentheses.
+- **Y9–Y10.** N-grams discard Unicode punctuation-only tokens. Split summaries
+  report separate rates for short verbatim copies, short near-copies, and
+  overlap affected by the n-gram frequency cap.
+- **Y11–Y12.** Review diffs locate deleted occurrences of repeated words and
+  show changes to decimal points, signs, and percentages in numeric tokens.
+- **Y13–Y15.** HTML, PDF, and dashboard match labels show the value used by
+  score filters. Semantic JSON exports retain the unrounded cutoff score, and
+  identical semantic inputs pass a cutoff of 1.0.
+
 ## [0.6.6] - 2026-11-30
 
 ### Fixed

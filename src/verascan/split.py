@@ -325,26 +325,23 @@ def _ngram_blind_residual(
     if set(methods) == {"ngram"}:
         exact = find_exact_matches(train_texts, eval_texts, show_progress=False)
         exact_indices = {match.eval_index for match in exact}
-        short_exact = any(
-            not _gram_readings(match.train_text, ngram_n)
-            or not _gram_readings(match.eval_text, ngram_n)
+        short_exact = {
+            match.eval_index
             for match in exact
-        )
-        reasons = [short_reason] if short_exact else []
-        if capped:
-            reasons.append(cap_reason)
-        if exact_indices and reasons:
-            messages.append(
-                f"{percent(exact_indices)} verbatim overlap remains; " + ", and ".join(reasons)
-            )
+            if not _gram_readings(match.train_text, ngram_n)
+            or not _gram_readings(match.eval_text, ngram_n)
+        }
+        if short_exact:
+            messages.append(f"{percent(short_exact)} verbatim overlap remains; {short_reason}")
 
-    if capped and (not messages or not capped.issubset(exact_indices)):
+    if capped:
         if "ngram" not in methods:
             cap_reason = (
                 "retained rows share an n-gram appearing in at least "
                 f"{ngram_max_count} training rows"
             )
-        messages.append(f"{percent(capped)} n-gram overlap remains; {cap_reason}")
+        kind = "verbatim" if capped.issubset(exact_indices) else "n-gram"
+        messages.append(f"{percent(capped)} {kind} overlap remains; {cap_reason}")
 
     if "ngram" in methods and not {"fuzzy", "semantic"}.intersection(methods):
         short_eval: list[int] = []

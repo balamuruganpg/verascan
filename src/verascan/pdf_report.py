@@ -371,11 +371,11 @@ def write_pdf(report: ContaminationReport, path: str) -> None:
                         match["train_index"],
                         match["method"],
                         match.get("benchmark", "-"),
-                        format_match_score(match["score"]),
+                        format_match_score(match["score"], match.get("raw_score")),
                     )
                 ]
             )
-        table = LongTable(rows, repeatRows=1, colWidths=[36, 57, 63, 80, doc.width - 290, 54])
+        table = LongTable(rows, repeatRows=1, colWidths=[36, 57, 63, 80, doc.width - 364, 128])
         table.setStyle(
             TableStyle(
                 [
@@ -409,7 +409,7 @@ def write_pdf(report: ContaminationReport, path: str) -> None:
             label = (
                 f"Pair {i} | Eval {match['eval_index']} / Train {match['train_index']} | "
                 f"{match['method']} | {match.get('benchmark', 'custom')} | "
-                f"{format_match_score(match['score'])}"
+                f"{format_match_score(match['score'], match.get('raw_score'))}"
             )
             story.append(Paragraph(_safe(label), styles["Heading3"]))
             story.append(Paragraph(_diff(match["train_text"], match["eval_text"]), styles["Diff"]))

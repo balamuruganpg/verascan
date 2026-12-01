@@ -185,16 +185,7 @@ def check(
             show_progress=show_progress,
         )
         for match in sem_matches:
-            all_matches.append(
-                MatchRecord(
-                    eval_index=idx_map_sem[match.eval_index],
-                    train_index=match.train_index,
-                    eval_text=match.eval_text,
-                    train_text=match.train_text,
-                    score=match.score,
-                    method=match.method,
-                )
-            )
+            all_matches.append(replace(match, eval_index=idx_map_sem[match.eval_index]))
 
     # Sort matches by eval_index, then by score descending.
     all_matches.sort(key=lambda item: (item.eval_index, -item.score))

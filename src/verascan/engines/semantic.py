@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import math
 from functools import lru_cache
+from itertools import accumulate, groupby
 from typing import Any
 
 from tqdm import tqdm
@@ -115,20 +116,6 @@ def _validate_semantic_threshold(threshold: float) -> None:
         or not 0.0 <= threshold <= 1.0
     ):
         raise ValueError("Semantic threshold must be between 0 and 1.")
-
-
-def _semantic_stored_score(score: float, threshold: float) -> float | None:
-    """Clamp a cosine into [-1, 1] and store it with :func:`stored_similarity`.
-
-    The shared rule keeps an admitted pair at or above *threshold* and does
-    not round a cosine below 1 up to 1. Non-finite scores are dropped.
-    """
-    if not math.isfinite(score):
-        return None
-    clamped = max(-1.0, min(1.0, float(score)))
-    if clamped < threshold:
-        return None
-    return stored_similarity(clamped, threshold)
 
 
 def _content_limit(model: Any) -> int | None:
@@ -281,10 +268,6 @@ def _score_contained_span() -> float:
     return _IDENTITY_CAP
 
 
-def _words(text: str) -> list[str]:
-    return text.lower().split()
-
-
 def _one_token_removed(shorter: list[_PassageWord], longer: list[_PassageWord]) -> bool:
     """True when *shorter* is *longer* with exactly one word removed."""
     if len(longer) != len(shorter) + 1:
@@ -351,6 +334,23 @@ def _one_edit_window(passage: list[_PassageWord], host: list[_PassageWord]) -> b
     return False
 
 
+def _tokenizer_words(tokenizer: Any, text: str) -> list[_PassageWord] | None:
+    """Group subword IDs by the fast tokenizer's pre-tokenization boundaries."""
+    if not getattr(tokenizer, "is_fast", False):
+        return None
+    encoding = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True, verbose=False)
+    tokens = zip(encoding.word_ids(), encoding["input_ids"], encoding["offset_mapping"])
+    words: list[_PassageWord] = []
+    for _, group in groupby(tokens, key=lambda token: token[0]):
+        ids = []
+        lexical = False
+        for _, token_id, (start, end) in group:
+            ids.append(token_id)
+            lexical |= any(char.isalnum() for char in text[start:end])
+        words.append((tuple(ids), lexical))
+    return words
+
+
 def _passage_words(model: Any, texts: list[str]) -> list[list[_PassageWord]]:
     tokenizer = getattr(model, "tokenizer", None)
 
@@ -360,78 +360,96 @@ def _passage_words(model: Any, texts: list[str]) -> list[list[_PassageWord]]:
         lexical = any(char.isalnum() for char in word)
         return (tuple(ids) if ids is not None else (word.lower(),), lexical)
 
-    return [[word for word in map(encode_word, text.split()) if word[0]] for text in texts]
+    @lru_cache(maxsize=256)
+    def extract(text: str) -> list[_PassageWord]:
+        words = _tokenizer_words(tokenizer, text)
+        if words is not None:
+            return words
+        return [word for word in map(encode_word, text.split()) if word[0]]
+
+    return [extract(text) for text in texts]
 
 
-def _split_passage_pairs(train_texts: list[str], eval_texts: list[str]) -> set[tuple[int, int]]:
+def _split_passage_pairs(
+    train_words: list[list[_PassageWord]], eval_words: list[list[_PassageWord]]
+) -> set[tuple[int, int]]:
     """Training rows that together tile an evaluation passage.
 
     Each piece is a contiguous run of at least :data:`_MIN_SPLIT_PIECE`
     words. A cover that uses only one document is verbatim containment and
-    is left to that path. The step budget skips pathological repetition
-    instead of hanging the scan.
+    is left to that path. The step budget applies independently to each
+    evaluation row.
     """
-    train_words = [_words(text) for text in train_texts]
-    positions: dict[str, list[tuple[int, int]]] = {}
+    positions: dict[_PassageWord, list[tuple[int, int]]] = {}
     for doc_index, words in enumerate(train_words):
         for pos, word in enumerate(words):
             positions.setdefault(word, []).append((doc_index, pos))
 
-    pairs: set[tuple[int, int]] = set()
+    return {
+        (eval_index, doc_index)
+        for eval_index, words in enumerate(eval_words)
+        if sum(lexical for _, lexical in words) >= _MIN_SPLIT_EVAL_WORDS
+        for doc_index in _split_cover_rows(words, train_words, positions)
+    }
+
+
+def _split_cover_rows(
+    words: list[_PassageWord],
+    train_words: list[list[_PassageWord]],
+    positions: dict[_PassageWord, list[tuple[int, int]]],
+) -> set[int]:
+    """Find the rows that can participate in a complete multi-row cover."""
+    length = len(words)
+    lexical_prefix = list(accumulate((int(lexical) for _, lexical in words), initial=0))
+    # At each offset, two row IDs suffice to tell whether a cover can
+    # use a row different from any particular candidate.
+    suffix_rows: list[set[int] | None] = [None] * length + [set()]
+    edges: list[list[tuple[int, int]]] = [[] for _ in words]
     steps = 0
-    for eval_index, eval_text in enumerate(eval_texts):
-        words = _words(eval_text)
-        length = len(words)
-        if length < _MIN_SPLIT_EVAL_WORDS:
-            continue
+    for start in range(length - _MIN_SPLIT_PIECE, -1, -1):
+        longest: dict[int, int] = {}
+        for doc_index, pos in positions.get(words[start], ()):
+            document = train_words[doc_index]
+            limit = min(len(document) - pos, length - start)
+            matched = 1
+            while matched < limit and document[pos + matched] == words[start + matched]:
+                matched += 1
+            steps += matched
+            if steps > _SPLIT_STEP_BUDGET:
+                return set()
+            longest[doc_index] = max(longest.get(doc_index, 0), matched)
 
-        # At each offset, two row IDs suffice to tell whether a cover can
-        # use a row different from any particular candidate.
-        suffix_rows: list[set[int] | None] = [None] * length + [set()]
-        edges: list[list[tuple[int, int]]] = [[] for _ in words]
-        for start in range(length - _MIN_SPLIT_PIECE, -1, -1):
-            longest: dict[int, int] = {}
-            for doc_index, pos in positions.get(words[start], ()):
-                document = train_words[doc_index]
-                limit = min(len(document) - pos, length - start)
-                matched = 1
-                while matched < limit and document[pos + matched] == words[start + matched]:
-                    matched += 1
-                steps += matched
-                if steps > _SPLIT_STEP_BUDGET:
-                    return pairs
-                longest[doc_index] = max(longest.get(doc_index, 0), matched)
-
-            rows: set[int] = set()
-            for doc_index, matched in longest.items():
-                for end in range(start + _MIN_SPLIT_PIECE, start + matched + 1):
-                    suffix = suffix_rows[end]
-                    if suffix is None:
-                        continue
-                    edges[start].append((end, doc_index))
-                    if len(rows) < 2:
-                        rows.update(suffix | {doc_index})
-            if edges[start]:
-                suffix_rows[start] = rows
-
-        prefix_rows: list[set[int] | None] = [set()] + [None] * length
-        for start in range(length):
-            prefix = prefix_rows[start]
-            if prefix is None:
-                continue
-            for end, doc_index in edges[start]:
+        rows: set[int] = set()
+        for doc_index, matched in longest.items():
+            for end in range(start + _MIN_SPLIT_PIECE, start + matched + 1):
                 suffix = suffix_rows[end]
-                assert suffix is not None
-                if (prefix - {doc_index}) or (suffix - {doc_index}):
-                    pairs.add((eval_index, doc_index))
-                if prefix_rows[end] is None:
-                    prefix_rows[end] = set()
-                reached = prefix_rows[end]
-                assert reached is not None
-                if len(reached) < 2:
-                    reached.update(prefix | {doc_index})
+                if suffix is None or lexical_prefix[end] - lexical_prefix[start] < _MIN_SPLIT_PIECE:
+                    continue
+                edges[start].append((end, doc_index))
+                if len(rows) < 2:
+                    rows.update(suffix | {doc_index})
+        if edges[start]:
+            suffix_rows[start] = rows
 
-    return pairs
+    covered: set[int] = set()
+    prefix_rows: list[set[int] | None] = [set()] + [None] * length
+    for start in range(length):
+        prefix = prefix_rows[start]
+        if prefix is None:
+            continue
+        for end, doc_index in edges[start]:
+            suffix = suffix_rows[end]
+            assert suffix is not None
+            if (prefix - {doc_index}) or (suffix - {doc_index}):
+                covered.add(doc_index)
+            if prefix_rows[end] is None:
+                prefix_rows[end] = set()
+            reached = prefix_rows[end]
+            assert reached is not None
+            if len(reached) < 2:
+                reached.update(prefix | {doc_index})
+
+    return covered
 
 
 def _lexical_score(base: float, floor: float, threshold: float) -> float:
@@ -456,10 +474,13 @@ def _adjust_semantic_score(
     train_ids: list[Any] | None,
     cosine: float,
     *,
+    identical: bool,
     split_pair: bool,
     threshold: float,
 ) -> float:
     """Prefer a lexical passage score over a diluted window cosine."""
+    if identical:
+        return 1.0
     passage, host = sorted((eval_words, train_words), key=len)
     if _pair_contains(eval_ids, train_ids):
         assert eval_ids is not None and train_ids is not None
@@ -515,17 +536,18 @@ def _append_match(
     raw_score: float,
     threshold: float,
 ) -> None:
-    stored = _semantic_stored_score(raw_score, threshold)
-    if stored is None:
+    if not math.isfinite(raw_score) or raw_score < threshold:
         return
+    raw_score = min(raw_score, 1.0)
     matches.append(
         MatchRecord(
             eval_index=eval_idx,
             train_index=train_idx,
             eval_text=eval_texts[eval_idx],
             train_text=train_texts[train_idx],
-            score=stored,
+            score=stored_similarity(raw_score, threshold),
             method="semantic",
+            raw_score=raw_score,
         )
     )
 
@@ -576,6 +598,7 @@ def _faiss_matches(
                 eval_ids[eval_idx],
                 train_ids[train_idx],
                 float(scores_all[eval_idx][rank]),
+                identical=eval_texts[eval_idx] == train_texts[train_idx],
                 split_pair=(eval_idx, train_idx) in split_pairs,
                 threshold=threshold,
             )
@@ -645,6 +668,7 @@ def _passage_matches(
                 eval_ids[eval_idx],
                 train_ids[train_idx],
                 cosine,
+                identical=eval_texts[eval_idx] == train_texts[train_idx],
                 split_pair=(eval_idx, train_idx) in split_pairs,
                 threshold=threshold,
             )
@@ -732,10 +756,10 @@ def find_semantic_matches(
     eval_segments = [segments for segments, _ids in prepared_eval]
     train_ids = [ids for _segments, ids in prepared_train]
     eval_ids = [ids for _segments, ids in prepared_eval]
-    split_pairs = _split_passage_pairs(train_texts, eval_texts)
     passage_words = _passage_words(model, train_texts + eval_texts)
     train_words = passage_words[: len(train_texts)]
     eval_words = passage_words[len(train_texts) :]
+    split_pairs = _split_passage_pairs(train_words, eval_words)
     windowed = any(
         len(segments) != 1 or segments[0] != text
         for segments, text in zip(train_segments, train_texts)

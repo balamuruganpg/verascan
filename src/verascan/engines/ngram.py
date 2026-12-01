@@ -33,6 +33,23 @@ _DEFAULT_MAX_COUNT = 10
 _DROP_ASCII_PUNCT = str.maketrans("", "", string.punctuation)
 
 
+def _is_punctuation(char: str) -> bool:
+    return char in string.punctuation or (
+        not char.isascii() and unicodedata.category(char).startswith("P")
+    )
+
+
+def _strip_punctuation(word: str) -> str:
+    if word.isascii():
+        return word.strip(string.punctuation)
+    start, end = 0, len(word)
+    while start < end and _is_punctuation(word[start]):
+        start += 1
+    while end > start and _is_punctuation(word[end - 1]):
+        end -= 1
+    return word[start:end]
+
+
 def _clean_text(text: str) -> str:
     """Fold confusables and invisible characters, then strip punctuation.
 
@@ -40,7 +57,7 @@ def _clean_text(text: str) -> str:
     soft characters. Callers that need both readings use :func:`_gram_readings`.
     """
     deleted, _spaced = match_keys(text)
-    return " ".join(word.strip(string.punctuation) for word in deleted.split())
+    return " ".join(_reading_words(deleted))
 
 
 def _stored_overlap(overlap: int, total: int) -> float:
@@ -71,7 +88,7 @@ def _grams_from_words(words: list[str], n: int) -> list[str]:
 
 
 def _reading_words(reading: str) -> list[str]:
-    return [word for word in (token.strip(string.punctuation) for token in reading.split()) if word]
+    return [word for word in map(_strip_punctuation, reading.split()) if word]
 
 
 def _gram_readings(text: str, n: int) -> list[list[str]]:
@@ -97,7 +114,7 @@ def _gram_in_layout(words: list[str], layout: FoldLayout) -> bool:
     """Check whether the row can emit these words consecutively.
 
     A hard gap can split words, and a soft gap can split them or disappear.
-    ASCII edge punctuation and standalone punctuation tokens are discarded,
+    Edge punctuation and standalone punctuation tokens are discarded,
     just as they are in the global readings.
     """
     chars, gaps = layout
@@ -109,7 +126,7 @@ def _gram_in_layout(words: list[str], layout: FoldLayout) -> bool:
     start = chars.find(first)
     while start >= 0:
         left = start
-        while left > 0 and not has_boundary(left) and chars[left - 1] in string.punctuation:
+        while left > 0 and not has_boundary(left) and _is_punctuation(chars[left - 1]):
             left -= 1
         if left == 0 or has_boundary(left):
             cursor = start
@@ -121,7 +138,7 @@ def _gram_in_layout(words: list[str], layout: FoldLayout) -> bool:
                     break
                 cursor = end
                 boundary = has_boundary(cursor)
-                while cursor < len(chars) and chars[cursor] in string.punctuation:
+                while cursor < len(chars) and _is_punctuation(chars[cursor]):
                     cursor += 1
                     boundary |= has_boundary(cursor)
                 if cursor < len(chars) and not boundary:
@@ -152,12 +169,14 @@ class _NgramIndex:
 
     def _anchors(self, skeleton: str) -> Iterator[str]:
         chars = skeleton.translate(_DROP_ASCII_PUNCT)
+        if not chars.isascii():
+            chars = "".join(char for char in chars if not _is_punctuation(char))
         size = min(self.n, 5)
         return (chars[i : i + size] for i in range(len(chars) - size + 1))
 
     @cached_property
     def _by_anchor(self) -> dict[str, set[int]]:
-        # Every n-gram contains at least n non-ASCII-punctuation characters.
+        # Every n-gram contains at least n characters besides punctuation.
         # These shorter anchors narrow the search without choosing any gaps.
         index: dict[str, set[int]] = defaultdict(set)
         for row, parts in enumerate(self.parts):

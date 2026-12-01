@@ -130,48 +130,35 @@ def _surplus_opcodes(
     b_counts = Counter(b_keys)
     a_covers_b = all(count <= a_counts[key] for key, count in b_counts.items())
     b_covers_a = all(count <= b_counts[key] for key, count in a_counts.items())
-    if a_covers_b and not b_covers_a:
-        budget = a_counts - b_counts
-        opcodes: list[tuple[str, int, int, int, int]] = []
-        index = 0
-        while index < len(a_keys):
-            if budget[a_keys[index]] > 0:
-                start = index
-                while index < len(a_keys) and budget[a_keys[index]] > 0:
-                    budget[a_keys[index]] -= 1
-                    index += 1
-                opcodes.append(("delete", start, index, 0, 0))
-            else:
-                start = index
-                while index < len(a_keys) and budget[a_keys[index]] <= 0:
-                    index += 1
-                opcodes.append(("equal", start, index, 0, 0))
-        return opcodes
-    if b_covers_a and not a_covers_b:
-        # When the training words still occur in order, use that alignment to
-        # locate inserted copies of a word that also appears elsewhere.
-        steps: list[tuple[int, int, int]] = []
-        matched = 0
-        for index, key in enumerate(b_keys):
-            if matched < len(a_keys) and key == a_keys[matched]:
-                steps.append((0, matched, index))
-                matched += 1
-            else:
-                steps.append((3, matched, index))
-        if matched == len(a_keys):
-            return _steps_to_opcodes(steps)
+    if a_covers_b == b_covers_a:
+        return None
 
-        # For a rotation, keep shared words unmarked in their evaluation order.
-        opcodes = []
-        for index, key in enumerate(b_keys):
-            tag = "equal_eval" if a_counts[key] > 0 else "insert"
-            a_counts[key] -= 1
-            if opcodes and opcodes[-1][0] == tag:
-                opcodes[-1] = (tag, 0, 0, opcodes[-1][3], index + 1)
-            else:
-                opcodes.append((tag, 0, 0, index, index + 1))
-        return opcodes
-    return None
+    shorter, longer = (b_keys, a_keys) if a_covers_b else (a_keys, b_keys)
+    surplus = 2 if a_covers_b else 3
+    steps: list[tuple[int, int, int]] = []
+    matched = 0
+    for index, key in enumerate(longer):
+        in_order = matched < len(shorter) and key == shorter[matched]
+        i, j = (index, matched) if a_covers_b else (matched, index)
+        steps.append((0 if in_order else surplus, i, j))
+        matched += in_order
+    if matched == len(shorter):
+        return _steps_to_opcodes(steps)
+
+    # For a rotation, keep shared words unmarked in the longer text's order.
+    remaining = b_counts if a_covers_b else a_counts
+    opcodes: list[tuple[str, int, int, int, int]] = []
+    equal, change = ("equal", "delete") if a_covers_b else ("equal_eval", "insert")
+    for index, key in enumerate(longer):
+        tag = equal if remaining[key] > 0 else change
+        remaining[key] -= 1
+        start = index
+        if opcodes and opcodes[-1][0] == tag:
+            previous = opcodes.pop()
+            start = previous[1] if a_covers_b else previous[3]
+        opcode = (tag, start, index + 1, 0, 0) if a_covers_b else (tag, 0, 0, start, index + 1)
+        opcodes.append(opcode)
+    return opcodes
 
 
 def _align_words(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
@@ -268,18 +255,13 @@ def _word_diff_opcodes(
     return train_words, eval_words, _align_words(train_words, eval_words)
 
 
-# A normalized vector dotted with itself can miss 1 by a fraction of a millionth.
-# 0.999991 is far enough below 1 that rounding must not call it perfect.
-_AGREEMENT_EPSILON = 1e-6
-
-
 def stored_similarity(score: float, threshold: float) -> float:
     """Four-decimal similarity that stays faithful to the admitting comparison.
 
     Fuzzy Jaccard estimates and semantic cosines use this one rule:
 
     - round to four decimal places;
-    - a value of at least 1, or within a millionth of 1, stays 1;
+    - a value of at least 1 stays 1;
     - any lower value is never stored as 1 (rounding 0.99996 or 0.999991
       must not invent a perfect score);
     - if rounding would fall under *threshold*, store the next four-decimal
@@ -289,7 +271,7 @@ def stored_similarity(score: float, threshold: float) -> float:
     """
     clamped = max(-1.0, min(1.0, float(score)))
     stored = round(clamped, 4)
-    if clamped < 1.0 - _AGREEMENT_EPSILON and stored >= 1.0:
+    if clamped < 1.0 and stored >= 1.0:
         stored = 0.9999
     if stored < threshold:
         bumped = math.floor(float(threshold) * 10000 + 1) / 10000
@@ -301,39 +283,11 @@ def stored_similarity(score: float, threshold: float) -> float:
     return stored
 
 
-def _label_covers(rendered: str, score: float) -> bool:
-    """True when *rendered* is below 1 and not under *score*.
-
-    The comparison is exact. A tolerance of a trillionth still let a label
-    of ``0.9999`` sit under the raw score that admitted the pair.
-    """
-    try:
-        shown = float(rendered)
-    except ValueError:
-        return False
-    return shown < 1.0 and shown >= score
-
-
-def format_match_score(score: float) -> str:
-    """Format a stored match score so HTML and PDF show the same digits.
-
-    Four decimals are the usual label. A score kept below 1 so it would not
-    be stored as a perfect match must not round back to ``1.0000``. A score
-    kept raw so it stays above its threshold must not print a shorter label
-    that falls under that score.
-    """
-    rendered = f"{score:.4f}"
-    if score >= 1.0 or (rendered != "1.0000" and _label_covers(rendered, score)):
-        return rendered
-    for decimals in range(5, 16):
-        finer = f"{score:.{decimals}f}"
-        if not _label_covers(finer, score):
-            continue
-        trimmed = finer.rstrip("0").rstrip(".")
-        if trimmed and _label_covers(trimmed, score):
-            return trimmed
-        return finer
-    return f"{score:.16g}"
+def format_match_score(score: float, raw_score: float | None = None) -> str:
+    """Show the cutoff value, using four decimals when they represent it exactly."""
+    cutoff_score = score if raw_score is None else raw_score
+    rendered = f"{cutoff_score:.4f}"
+    return rendered if float(rendered) == cutoff_score else repr(cutoff_score)
 
 
 def _word_diff_html(a: str, b: str) -> str:
@@ -574,7 +528,7 @@ class ContaminationReport:
                 {
                     **asdict(m),
                     "benchmark": benchmark,
-                    "score_label": format_match_score(m.score),
+                    "score_label": format_match_score(m.score, m.raw_score),
                     "diff_html": Markup(_word_diff_html(m.train_text, m.eval_text)),
                 }
             )

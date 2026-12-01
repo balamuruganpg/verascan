@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import math
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +56,10 @@ def match_table_html(rows: list[dict[str, Any]]) -> str:
     """Render a bounded page of pairs; escape every dataset string."""
     body: list[str] = []
     for row in rows:
-        score = float(row["score"])
+        raw_score = row.get("raw_score")
+        score = float(
+            raw_score if raw_score is not None and math.isfinite(raw_score) else row["score"]
+        )
         clamped = max(0.0, min(1.0, score))
         # A score below 1 must stay visibly short of a full bar. Rounding
         # 0.995 and 0.9999 both land on 100, next to labels that are not 1.

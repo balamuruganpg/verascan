@@ -59,6 +59,7 @@ columns = [
 ]
 frame = pd.DataFrame(data["matches"]).reindex(columns=columns)
 frame["benchmark"] = frame["benchmark"].fillna("custom")
+cutoff_scores = frame["raw_score"].fillna(frame["score"])
 flagged, rate, status = report_metrics(data)
 rate_label = format_contamination_rate(rate)
 tone = status.lower()
@@ -204,7 +205,7 @@ else:
     filtered = frame.loc[
         frame["method"].isin(selected_methods)
         & frame["benchmark"].isin(selected_benchmarks)
-        & (frame["raw_score"].fillna(frame["score"]) >= min_score)
+        & (cutoff_scores >= min_score)
     ]
     if query:
         filtered = filtered.loc[
@@ -236,7 +237,7 @@ else:
             visible.index.tolist(),
             key="pair",
             format_func=lambda idx: (
-                f"Eval {frame.loc[idx, 'eval_index']} / Train {frame.loc[idx, 'train_index']} · {frame.loc[idx, 'benchmark']} · {frame.loc[idx, 'method']} · {format_match_score(float(frame.loc[idx, 'score']))}"
+                f"Eval {frame.loc[idx, 'eval_index']} / Train {frame.loc[idx, 'train_index']} · {frame.loc[idx, 'benchmark']} · {frame.loc[idx, 'method']} · {format_match_score(float(cutoff_scores.loc[idx]))}"
             ),
         )
         row = frame.loc[selected]
