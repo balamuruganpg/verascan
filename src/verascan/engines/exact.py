@@ -10,11 +10,12 @@ from collections import defaultdict
 
 from tqdm import tqdm
 
-from verascan.normalize import fold_parts, format_compatible
+from verascan.normalize import fold_parts, format_compatible, require_unicode_text
 from verascan.report import MatchRecord
 
 
 def _hash(text: str) -> str:
+    require_unicode_text(text)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

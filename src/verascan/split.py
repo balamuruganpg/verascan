@@ -15,7 +15,14 @@ from typing import Any, cast
 import pandas as pd
 
 from verascan.core import _validate_methods, check
-from verascan.loaders import DataInput, LoadedEval, load_eval_payload, write_dataset
+from verascan.loaders import (
+    DataInput,
+    LoadedEval,
+    load_eval_payload,
+    validate_dataset_output,
+    validate_output_paths,
+    write_dataset_rows,
+)
 from verascan.report import (
     calculate_contamination_rate,
     format_contamination_rate,
@@ -155,6 +162,7 @@ def split(
         DataFrames and tabular file paths.
     """
     methods_list = _validate_methods(methods)
+    validate_output_paths((data,), {"--output-train": output_train, "--output-eval": output_eval})
     payload = load_eval_payload(data, column=column, split=split, config=config)
     train, evaluation, _ = _split_loaded(
         payload,
@@ -272,13 +280,14 @@ def _split_loaded(
     train_data = _slice_payload(payload, train_indices)
     eval_data = _slice_payload(payload, eval_indices)
 
-    for output, data, indices in (
-        (output_train, train_data, train_indices),
-        (output_eval, eval_data, eval_indices),
-    ):
+    exports = [(output_train, train_indices), (output_eval, eval_indices)]
+    for output, _ in exports:
+        if output:
+            validate_dataset_output(output)
+    for output, indices in exports:
         if output:
             Path(output).parent.mkdir(parents=True, exist_ok=True)
-            write_dataset(data, output, column=column, texts=[all_texts[i] for i in indices])
+            write_dataset_rows(payload, indices, output, column=column)
 
     summary = SplitResult(
         n,

@@ -68,6 +68,9 @@ _CONFUSABLES = str.maketrans(
         "\u1d0f": "o",  # ᴏ
     }
 )
+_BEFORE_CASE = str.maketrans({"İ": "I", "Ν": "N", "‘": "'", "’": "'", "‐": "-", "‑": "-", "–": "-"})
+_IDENTIFIER_SEPARATOR = re.compile(r"(?<=[^\W_])_(?=[^\W_])")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 # ASCII whitespace stays a real word boundary. Every other space can also
 # sit inside a word (no-break, thin, figure, ideographic).
@@ -76,7 +79,18 @@ _SOFT_MARKS = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
 
 _NUMBER_PREFIX = re.compile(r"[+\-−]?\.?\d")
 _NUMBER_LEADING_PUNCT = string.punctuation.translate(str.maketrans("", "", "-+."))
-_NUMBER_TRAILING_PUNCT = string.punctuation.replace("%", "")
+_NUMBER_TRAILING_PUNCT = string.punctuation.translate(str.maketrans("", "", "%-+."))
+
+
+def space_identifier_separators(text: str) -> str:
+    """Read an underscore between letters or digits as a word boundary."""
+    return _IDENTIFIER_SEPARATOR.sub(" ", text)
+
+
+def require_unicode_text(text: str, location: str = "") -> None:
+    """Reject lone surrogates with a user-facing error before encoding."""
+    if not text.isascii() and (match := _SURROGATE.search(text)):
+        raise ValueError(f"Invalid Unicode{location}: unpaired surrogate U+{ord(match[0]):04X}.")
 
 
 class FoldParts(NamedTuple):
@@ -109,14 +123,12 @@ def _fold(text: str) -> str:
     NFKC turns a no-break space into a normal space, which then splits a
     word. Exotic spaces are marked as format characters first, so each one
     can still be deleted or read as a space. A line or paragraph separator
-    stays a real break. Turkish capital I is mapped before ``lower`` so it
-    does not pick up a combining dot.
+    stays a real break. Normalize composed and decomposed Turkish capital I
+    before case conversion and preserve the shape of Greek capital nu.
     """
     chars: list[str] = []
     for char in text:
-        if char == "\u0130":
-            chars.append("I")
-        elif char in "\u03f2\u03f9":
+        if char in "\u03f2\u03f9":
             # NFKC would turn the lunate form into an ordinary sigma.
             chars.append("c")
         elif unicodedata.category(char) in {"Zl", "Zp"}:
@@ -126,7 +138,7 @@ def _fold(text: str) -> str:
         else:
             chars.append(char)
     folded = unicodedata.normalize("NFKC", "".join(chars))
-    return folded.lower().translate(_CONFUSABLES)
+    return folded.translate(_BEFORE_CASE).lower().translate(_CONFUSABLES).casefold()
 
 
 def _collapse(text: str) -> str:
@@ -322,6 +334,12 @@ def aligned_readings(left: FoldLayout, right: FoldLayout) -> list[tuple[str, str
     )
 
 
+def numeric_token(word: str) -> str | None:
+    """Return a number-like token with its signs, decimal points and percent."""
+    number = word.lstrip(_NUMBER_LEADING_PUNCT).rstrip(_NUMBER_TRAILING_PUNCT)
+    return number if _NUMBER_PREFIX.match(number) else None
+
+
 def comparison_token(word: str) -> str:
     """Identity of one whitespace token after the scan fold.
 
@@ -330,7 +348,4 @@ def comparison_token(word: str) -> str:
     and percent signs keep their meaning.
     """
     folded = match_keys(word)[0]
-    number = folded.lstrip(_NUMBER_LEADING_PUNCT).rstrip(_NUMBER_TRAILING_PUNCT)
-    if _NUMBER_PREFIX.match(number):
-        return number
-    return folded.strip(string.punctuation)
+    return numeric_token(folded) or folded.strip(string.punctuation)

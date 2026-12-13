@@ -11,9 +11,17 @@ from functools import lru_cache
 
 import numpy as np
 from datasketch import MinHash
+from numpy.typing import NDArray
 from tqdm import tqdm
 
-from verascan.normalize import FoldParts, aligned_readings, fold_layout, fold_parts
+from verascan.normalize import (
+    FoldParts,
+    aligned_readings,
+    fold_layout,
+    fold_parts,
+    require_unicode_text,
+    space_identifier_separators,
+)
 from verascan.report import MatchRecord, stored_similarity
 
 _SHINGLE_SIZE = 5  # character n-gram length
@@ -26,7 +34,9 @@ def _shingle(text: str, k: int = _SHINGLE_SIZE) -> set[str]:
     return {text[i : i + k] for i in range(len(text) - k + 1)}
 
 
-def _signature_pair(parts: FoldParts, num_perm: int) -> tuple[np.ndarray, np.ndarray]:
+def _signature_pair(
+    parts: FoldParts, num_perm: int
+) -> tuple[NDArray[np.uint64], NDArray[np.uint64]]:
     """MinHash both soft-character readings. They coincide when there are none."""
     primary = _make_minhash(_shingle(parts.deleted), num_perm).hashvalues
     if parts.deleted == parts.spaced:
@@ -37,6 +47,7 @@ def _signature_pair(parts: FoldParts, num_perm: int) -> tuple[np.ndarray, np.nda
 def _make_minhash(shingles: set[str], num_perm: int) -> MinHash:
     mh = MinHash(num_perm=num_perm)
     for s in shingles:
+        require_unicode_text(s)
         mh.update(s.encode("utf-8"))
     return mh
 
@@ -70,9 +81,14 @@ def find_fuzzy_matches(
     if not train_texts or not eval_texts:
         return []
 
-    train_deleted: list[np.ndarray] = []
-    train_spaced: list[np.ndarray] = []
+    @lru_cache(maxsize=256)
+    def signature(reading: str) -> NDArray[np.uint64]:
+        return np.asarray(_make_minhash(_shingle(reading), num_perm).hashvalues, dtype=np.uint64)
+
+    train_deleted: list[NDArray[np.uint64]] = []
+    train_spaced: list[NDArray[np.uint64]] = []
     soft_train: list[int] = []
+    train_identifiers: dict[int, NDArray[np.uint64]] = {}
     for index, text in enumerate(
         tqdm(train_texts, desc="MinHash train", disable=not show_progress, leave=False)
     ):
@@ -82,13 +98,12 @@ def find_fuzzy_matches(
         train_spaced.append(spaced)
         if parts.has_soft:
             soft_train.append(index)
+        identifier = space_identifier_separators(parts.spaced)
+        if identifier != parts.spaced:
+            train_identifiers[index] = signature(identifier)
     signatures = np.stack(train_deleted)
     spaced_signatures = np.stack(train_spaced)
     layout = lru_cache(maxsize=256)(fold_layout)
-
-    @lru_cache(maxsize=256)
-    def signature(reading: str) -> np.ndarray:
-        return _make_minhash(_shingle(reading), num_perm).hashvalues
 
     matches: list[MatchRecord] = []
     for eval_idx, eval_text in enumerate(
@@ -99,6 +114,19 @@ def find_fuzzy_matches(
         deleted_scores = (signatures == eval_deleted).mean(axis=1)
         spaced_scores = (spaced_signatures == eval_spaced).mean(axis=1)
         scores = np.maximum(deleted_scores, spaced_scores)
+        # Compare literal and space readings in both directions.
+        identifier = space_identifier_separators(eval_parts.spaced)
+        if identifier != eval_parts.spaced:
+            alternate = signature(identifier)
+            scores = np.maximum(scores, (spaced_signatures == alternate).mean(axis=1))
+        else:
+            alternate = eval_spaced
+        for train_idx, train_identifier in train_identifiers.items():
+            scores[train_idx] = max(
+                scores[train_idx],
+                (train_identifier == eval_spaced).mean(),
+                (train_identifier == alternate).mean(),
+            )
         candidates = range(len(train_texts)) if eval_parts.has_soft else soft_train
         for train_idx in candidates:
             if scores[train_idx] >= 1.0:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
@@ -17,10 +18,11 @@ from jinja2 import Template
 from markupsafe import Markup
 
 from verascan._version import __version__
-from verascan.loaders import write_dataset
+from verascan.loaders import LoadedEval, write_dataset_rows
 from verascan.normalize import comparison_token, format_compatible
 
 _HIGH_CONTAMINATION_RATE = 0.05
+_HTML_OMISSIONS = re.compile(r"[\x00\ud800-\udfff]")
 
 # ---------------------------------------------------------------------------
 # MatchRecord
@@ -290,6 +292,10 @@ def format_match_score(score: float, raw_score: float | None = None) -> str:
     return rendered if float(rendered) == cutoff_score else repr(cutoff_score)
 
 
+def _visible_html_text(text: str) -> str:
+    return _HTML_OMISSIONS.sub(lambda match: f"[U+{ord(match[0]):04X} omitted]", text)
+
+
 def _word_diff_html(a: str, b: str) -> str:
     """Return an HTML fragment highlighting word-level differences.
 
@@ -297,8 +303,8 @@ def _word_diff_html(a: str, b: str) -> str:
     when datasets contain code, XML, or special characters.
     """
     a_words, b_words, opcodes = _word_diff_opcodes(a, b)
-    a_words = [html.escape(word) for word in a_words]
-    b_words = [html.escape(word) for word in b_words]
+    a_words = [html.escape(_visible_html_text(word)) for word in a_words]
+    b_words = [html.escape(_visible_html_text(word)) for word in b_words]
     parts: list[str] = []
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
@@ -504,6 +510,7 @@ class ContaminationReport:
         Path(path).write_text(
             json.dumps(self.to_dict(), indent=2, ensure_ascii=False, allow_nan=False),
             encoding="utf-8",
+            errors="backslashreplace",
         )
 
     def to_pdf(self, path: str) -> None:
@@ -527,7 +534,11 @@ class ContaminationReport:
             enriched.append(
                 {
                     **asdict(m),
-                    "benchmark": benchmark,
+                    "eval_text": _visible_html_text(m.eval_text),
+                    "train_text": _visible_html_text(m.train_text),
+                    "benchmark": _visible_html_text(benchmark)
+                    if isinstance(benchmark, str)
+                    else benchmark,
                     "score_label": format_match_score(m.score, m.raw_score),
                     "diff_html": Markup(_word_diff_html(m.train_text, m.eval_text)),
                 }
@@ -620,9 +631,9 @@ class ContaminationReport:
         self._write_eval_export(self._eval_indices(contaminated=True), path)
 
     def _write_eval_export(self, indices: list[int], path: str) -> None:
-        data = self._slice_eval(indices)
-        texts = [self.eval_texts[i] for i in indices] if self.eval_texts else None
-        write_dataset(data, path, column=self.eval_column, texts=texts)
+        self._require_eval_source()
+        payload = LoadedEval(self.eval_texts, self.eval_records, self.eval_columns)
+        write_dataset_rows(payload, indices, path, column=self.eval_column)
 
 
 # ---------------------------------------------------------------------------

@@ -22,7 +22,7 @@ def _validate_methods(methods: Sequence[str] | None) -> list[str]:
     for name in selected:
         if name not in _VALID_METHODS:
             raise ValueError(f"Unknown method '{name}'. Valid methods: {sorted(_VALID_METHODS)}")
-    return selected
+    return list(dict.fromkeys(selected))
 
 
 def check(

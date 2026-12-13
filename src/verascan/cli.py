@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import NoReturn
@@ -10,6 +11,7 @@ from typing import NoReturn
 import typer
 
 from verascan._version import __version__
+from verascan.loaders import is_local_source, validate_dataset_output, validate_output_paths
 from verascan.report import ContaminationReport, format_contamination_rate
 
 _USER_ERRORS = (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError)
@@ -96,9 +98,12 @@ def _fail_gate(rate: float, fail_above: float) -> None:
     raise typer.Exit(code=1)
 
 
-def _require_distinct(left: str | None, right: str | None, message: str) -> None:
-    if left and right and Path(left).resolve() == Path(right).resolve():
-        raise ValueError(message)
+def _require_threshold(threshold: float, methods: Sequence[str] = ()) -> None:
+    if not 0 <= threshold <= 1:
+        for method in ("fuzzy", "semantic"):
+            if method in methods:
+                raise ValueError(f"{method.capitalize()} threshold must be between 0 and 1.")
+        raise ValueError("Similarity threshold must be between 0 and 1.")
 
 
 def _require_report_suffix(path: str) -> None:
@@ -116,9 +121,16 @@ def _write_report(report: ContaminationReport, path: str, *, label_format: bool 
         kind, writer = "JSON", report.to_json
     else:
         raise ValueError("Report output must end in .pdf, .json, or .html.")
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     writer(path)
     label = f"{kind} report" if label_format else "Report"
     typer.echo(f"{label} written to: {path}")
+
+
+def _write_json_sidecar(report: ContaminationReport, path: str) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    report.to_json(path)
+    typer.echo(f"JSON report written to: {path}")
 
 
 def _version_callback(value: bool) -> None:
@@ -169,6 +181,9 @@ def check(
         "--output-cleaned",
         help="Write decontaminated eval set to this path (.csv, .jsonl, or .json).",
     ),
+    output_json: str | None = typer.Option(
+        None, "--output-json", help="Write machine-readable JSON report to this path."
+    ),
     train_split: str | None = typer.Option(
         None,
         "--train-split",
@@ -193,11 +208,21 @@ def check(
 
     try:
         _require_finite_fail_above(fail_above)
-        _require_distinct(
-            output, output_cleaned, "--output and --output-cleaned must use different paths."
+        _require_threshold(threshold, method_list)
+        validate_output_paths(
+            (train, eval),
+            {"--output": output, "--output-cleaned": output_cleaned, "--output-json": output_json},
         )
         if output:
             _require_report_suffix(output)
+        if output_cleaned:
+            validate_dataset_output(output_cleaned)
+        if train_split is not None and is_local_source(train):
+            raise ValueError("--train-split requires a Hugging Face dataset name for --train.")
+        if eval_split is not None and is_local_source(eval):
+            raise ValueError("--eval-split requires a Hugging Face dataset name for --eval.")
+        if config is not None and is_local_source(train) and is_local_source(eval):
+            raise ValueError("--config requires a Hugging Face dataset name.")
         report = run_check(
             train=train,
             eval=eval,
@@ -209,12 +234,15 @@ def check(
             config=config,
             show_progress=not no_progress,
         )
-        typer.echo(report.summary())
         if output:
             _write_report(report, output)
+        if output_json:
+            _write_json_sidecar(report, output_json)
         if output_cleaned:
+            Path(output_cleaned).parent.mkdir(parents=True, exist_ok=True)
             report.to_cleaned(output_cleaned)
             typer.echo(f"Cleaned eval written to: {output_cleaned}")
+        typer.echo(report.summary())
     except _USER_ERRORS as exc:
         _fail(exc)
 
@@ -256,11 +284,11 @@ def gpu(
     from verascan.gpu import cuda_info, gpu_audit
 
     try:
+        _require_threshold(threshold)
         extension = Path(output).suffix.lower()
         if extension not in {".pdf", ".json", ".html"}:
             raise ValueError("GPU report output must end in .pdf, .json, or .html.")
-        if output_json and Path(output).resolve() == Path(output_json).resolve():
-            raise ValueError("--output and --output-json must use different paths.")
+        validate_output_paths((train,), {"--output": output, "--output-json": output_json})
         info = cuda_info(device)
         typer.echo(
             f"CUDA device: {info['name']} ({info['device']}); runtime {info['cuda_version']}"
@@ -285,11 +313,10 @@ def gpu(
             synthetic=synthetic,
             show_progress=not no_progress,
         )
-        typer.echo(report.summary())
         _write_report(report, output, label_format=False)
         if output_json:
-            report.to_json(output_json)
-            typer.echo(f"JSON report written to: {output_json}")
+            _write_json_sidecar(report, output_json)
+        typer.echo(report.summary())
     except _USER_ERRORS as exc:
         _fail(exc)
 
@@ -354,12 +381,11 @@ def split(
     from verascan.split import _split_loaded
 
     try:
-        _require_distinct(
-            output_train,
-            output_eval,
-            "--output-train and --output-eval must use different paths.",
-        )
         method_list = _validate_methods([m.strip() for m in methods.split(",") if m.strip()])
+        _require_threshold(threshold, method_list)
+        validate_output_paths(
+            (input,), {"--output-train": output_train, "--output-eval": output_eval}
+        )
         parsed_eval_size = _parse_eval_size(eval_size)
         payload = load_eval_payload(input, column=column)
         _, _, summary = _split_loaded(
@@ -452,9 +478,8 @@ def audit(
 
     try:
         _require_finite_fail_above(fail_above)
-        _require_distinct(
-            output, output_json, "--output and --output-json must use different paths."
-        )
+        _require_threshold(threshold, method_list)
+        validate_output_paths((train,), {"--output": output, "--output-json": output_json})
         if output:
             _require_report_suffix(output)
         report = run_audit(
@@ -470,12 +495,11 @@ def audit(
             synthetic=synthetic,
             show_progress=not no_progress,
         )
-        typer.echo(report.summary())
         if output:
             _write_report(report, output)
         if output_json:
-            report.to_json(output_json)
-            typer.echo(f"JSON report written to: {output_json}")
+            _write_json_sidecar(report, output_json)
+        typer.echo(report.summary())
     except _USER_ERRORS as exc:
         _fail(exc)
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter, defaultdict
+from collections.abc import Callable
 from functools import lru_cache
 from itertools import accumulate, groupby
 from typing import Any
@@ -19,6 +21,7 @@ from typing import Any
 from tqdm import tqdm
 
 import verascan._env  # noqa: F401
+from verascan.normalize import space_identifier_separators
 from verascan.report import MatchRecord, stored_similarity
 
 logger = logging.getLogger(__name__)
@@ -104,7 +107,6 @@ _NEAR_CONTAINED_SCORE = 0.95
 _MIN_SPLIT_PIECE = 2
 _MIN_SPLIT_EVAL_WORDS = 6
 _SPLIT_COVER_SCORE = 0.90
-_SPLIT_STEP_BUDGET = 2_000_000
 
 
 def _validate_semantic_threshold(threshold: float) -> None:
@@ -284,12 +286,26 @@ def _one_token_removed(shorter: list[_PassageWord], longer: list[_PassageWord]) 
     return skipped and index == len(shorter)
 
 
+def _blocks_exchanged(passage: list[_PassageWord], segment: list[_PassageWord]) -> bool:
+    """Recognize two intact lexical runs exchanging places."""
+    for cut in range(_MIN_SPLIT_PIECE, len(segment) - _MIN_SPLIT_PIECE + 1):
+        if (
+            passage[0] == segment[cut]
+            and passage == segment[cut:] + segment[:cut]
+            and sum(word[1] for word in segment[:cut]) >= _MIN_SPLIT_PIECE
+            and sum(word[1] for word in segment[cut:]) >= _MIN_SPLIT_PIECE
+        ):
+            return True
+    return False
+
+
 def _one_edit_window(passage: list[_PassageWord], host: list[_PassageWord]) -> bool:
     """True when *passage* is one edit from a contiguous slice of *host*.
 
     The edit is one substitution, one insertion, one interior deletion, or
-    one adjacent swap. The source span uses the same eligibility floor as
-    verbatim containment.
+    one word swap. Two intact lexical blocks can also exchange places,
+    including across two whole rows. The source span uses the same eligibility
+    floor as verbatim containment.
 
     Dropping the first or last word of a window leaves a verbatim span. Six
     or more of those tokens are containment. Fewer than that is the same
@@ -297,22 +313,29 @@ def _one_edit_window(passage: list[_PassageWord], host: list[_PassageWord]) -> b
     """
     length = len(passage)
     host_length = len(host)
-    if length == 0 or length >= host_length:
+    if length == 0:
         return False
     for start in range(host_length - length + 1):
         segment = host[start : start + length]
         diffs = [offset for offset in range(length) if segment[offset] != passage[offset]]
         if not _eligible_words(segment):
             continue
-        if len(diffs) == 1:
+        if length < host_length and len(diffs) == 1:
             return True
         if (
             len(diffs) == 2
-            and diffs[1] == diffs[0] + 1
             and segment[diffs[0]] == passage[diffs[1]]
             and segment[diffs[1]] == passage[diffs[0]]
         ):
             return True
+        if (
+            len(diffs) > 2
+            and Counter(passage[i] for i in diffs) == Counter(segment[i] for i in diffs)
+            and _blocks_exchanged(passage, segment)
+        ):
+            return True
+    if length >= host_length:
+        return False
     # One deleted interior word leaves a passage one word shorter than the
     # original. An edge deletion is a verbatim span of the host, so it stays
     # on the containment path instead of borrowing the neighboring word.
@@ -370,6 +393,67 @@ def _passage_words(model: Any, texts: list[str]) -> list[list[_PassageWord]]:
     return [extract(text) for text in texts]
 
 
+def _boundary_matcher(model: Any) -> Callable[[str, str], bool]:
+    """Build the near-passage check for brackets, comments and identifiers."""
+    tokenizer = getattr(model, "tokenizer", None)
+
+    @lru_cache(maxsize=256)
+    def reading(text: str) -> tuple[list[str], list[str], list[int], bool]:
+        original = text.split()
+        has_comment = (
+            len(original) >= 3
+            and original[-2] == "#"
+            and any(char.isalnum() for char in original[-1])
+        )
+        if has_comment:
+            original = original[:-2]
+        words: list[str] = []
+        offsets = []
+        changed = has_comment
+        for index, word in enumerate(original):
+            bare = space_identifier_separators(word.strip("()[]{}"))
+            changed |= bare != word
+            for part in bare.casefold().split():
+                words.append(part)
+                offsets.append(index)
+        return words, original, offsets, changed
+
+    @lru_cache(maxsize=8192)
+    def enough_tokens(text: str) -> bool:
+        ids = _token_ids(tokenizer, text)
+        return ids is not None and len(ids) >= _MIN_CONTAINED_TOKENS
+
+    def matches(left: str, right: str) -> bool:
+        if not any(char in left or char in right for char in "_#()[]{}"):
+            return False
+        left_reading, right_reading = reading(left), reading(right)
+        if not (left_reading[3] or right_reading[3]):
+            return False
+        (passage, raw, _, _), (host, host_raw, offsets, _) = sorted(
+            (left_reading, right_reading), key=lambda item: len(item[0])
+        )
+        if sum(any(char.isalnum() for char in word) for word in passage) < _MIN_CONTAINED_WORDS:
+            return False
+        if not (enough_tokens(" ".join(passage)) and enough_tokens(" ".join(raw))):
+            return False
+        for start in range(len(host) - len(passage) + 1):
+            end = start + len(passage)
+            if host[start:end] != passage:
+                continue
+            first, last = offsets[start], offsets[end - 1]
+            # Match complete original words. A fragment of an identifier
+            # cannot borrow the rest of that identifier to meet the floor.
+            if (start and offsets[start - 1] == first) or (
+                end < len(host) and offsets[end] == last
+            ):
+                continue
+            if enough_tokens(" ".join(host_raw[first : last + 1])):
+                return True
+        return False
+
+    return matches
+
+
 def _split_passage_pairs(
     train_words: list[list[_PassageWord]], eval_words: list[list[_PassageWord]]
 ) -> set[tuple[int, int]]:
@@ -377,26 +461,29 @@ def _split_passage_pairs(
 
     Each piece is a contiguous run of at least :data:`_MIN_SPLIT_PIECE`
     words. A cover that uses only one document is verbatim containment and
-    is left to that path. The step budget applies independently to each
-    evaluation row.
+    is left to that path. Identical training rows share the span search.
     """
-    positions: dict[_PassageWord, list[tuple[int, int]]] = {}
+    documents: dict[tuple[_PassageWord, ...], list[int]] = defaultdict(list)
     for doc_index, words in enumerate(train_words):
-        for pos, word in enumerate(words):
-            positions.setdefault(word, []).append((doc_index, pos))
+        documents[tuple(words)].append(doc_index)
+    doc_rows = list(documents.values())
+    positions: dict[tuple[_PassageWord, _PassageWord], list[tuple[int, int]]] = defaultdict(list)
+    for doc_index, document in enumerate(documents):
+        for pos, pair in enumerate(zip(document, document[1:])):
+            positions[pair].append((doc_index, pos))
 
     return {
         (eval_index, doc_index)
         for eval_index, words in enumerate(eval_words)
         if sum(lexical for _, lexical in words) >= _MIN_SPLIT_EVAL_WORDS
-        for doc_index in _split_cover_rows(words, train_words, positions)
+        for doc_index in _split_cover_rows(words, doc_rows, positions)
     }
 
 
 def _split_cover_rows(
     words: list[_PassageWord],
-    train_words: list[list[_PassageWord]],
-    positions: dict[_PassageWord, list[tuple[int, int]]],
+    doc_rows: list[list[int]],
+    positions: dict[tuple[_PassageWord, _PassageWord], list[tuple[int, int]]],
 ) -> set[int]:
     """Find the rows that can participate in a complete multi-row cover."""
     length = len(words)
@@ -404,31 +491,31 @@ def _split_cover_rows(
     # At each offset, two row IDs suffice to tell whether a cover can
     # use a row different from any particular candidate.
     suffix_rows: list[set[int] | None] = [None] * length + [set()]
-    edges: list[list[tuple[int, int]]] = [[] for _ in words]
-    steps = 0
+    spans: list[dict[int, int]] = [{} for _ in words]
+    next_lengths: dict[tuple[int, int], int] = {}
     for start in range(length - _MIN_SPLIT_PIECE, -1, -1):
-        longest: dict[int, int] = {}
-        for doc_index, pos in positions.get(words[start], ()):
-            document = train_words[doc_index]
-            limit = min(len(document) - pos, length - start)
-            matched = 1
-            while matched < limit and document[pos + matched] == words[start + matched]:
-                matched += 1
-            steps += matched
-            if steps > _SPLIT_STEP_BUDGET:
-                return set()
+        longest = spans[start]
+        lengths: dict[tuple[int, int], int] = {}
+        for doc_index, pos in positions.get((words[start], words[start + 1]), ()):
+            matched = 1 + next_lengths.get((doc_index, pos + 1), 1)
+            lengths[doc_index, pos] = matched
             longest[doc_index] = max(longest.get(doc_index, 0), matched)
+        next_lengths = lengths
 
         rows: set[int] = set()
+        # Two representatives suffice to decide whether a cover can use
+        # a row other than any one candidate, even for duplicate documents.
         for doc_index, matched in longest.items():
             for end in range(start + _MIN_SPLIT_PIECE, start + matched + 1):
                 suffix = suffix_rows[end]
                 if suffix is None or lexical_prefix[end] - lexical_prefix[start] < _MIN_SPLIT_PIECE:
                     continue
-                edges[start].append((end, doc_index))
-                if len(rows) < 2:
-                    rows.update(suffix | {doc_index})
-        if edges[start]:
+                rows.update(suffix | set(doc_rows[doc_index][:2]))
+                if len(rows) >= 2:
+                    break
+            if len(rows) >= 2:
+                break
+        if rows:
             suffix_rows[start] = rows
 
     covered: set[int] = set()
@@ -437,17 +524,20 @@ def _split_cover_rows(
         prefix = prefix_rows[start]
         if prefix is None:
             continue
-        for end, doc_index in edges[start]:
-            suffix = suffix_rows[end]
-            assert suffix is not None
-            if (prefix - {doc_index}) or (suffix - {doc_index}):
-                covered.add(doc_index)
-            if prefix_rows[end] is None:
-                prefix_rows[end] = set()
-            reached = prefix_rows[end]
-            assert reached is not None
-            if len(reached) < 2:
-                reached.update(prefix | {doc_index})
+        for doc_index, matched in spans[start].items():
+            row_ids = doc_rows[doc_index]
+            for end in range(start + _MIN_SPLIT_PIECE, start + matched + 1):
+                suffix = suffix_rows[end]
+                if suffix is None or lexical_prefix[end] - lexical_prefix[start] < _MIN_SPLIT_PIECE:
+                    continue
+                other_rows = prefix | suffix
+                covered.update(row for row in row_ids if other_rows - {row})
+                reached = prefix_rows[end]
+                if reached is None:
+                    reached = set()
+                    prefix_rows[end] = reached
+                if len(reached) < 2:
+                    reached.update(prefix | set(row_ids[:2]))
 
     return covered
 
@@ -474,12 +564,14 @@ def _adjust_semantic_score(
     train_ids: list[Any] | None,
     cosine: float,
     *,
-    identical: bool,
+    eval_text: str,
+    train_text: str,
+    boundary_match: Callable[[str, str], bool],
     split_pair: bool,
     threshold: float,
 ) -> float:
     """Prefer a lexical passage score over a diluted window cosine."""
-    if identical:
+    if eval_text == train_text:
         return 1.0
     passage, host = sorted((eval_words, train_words), key=len)
     if _pair_contains(eval_ids, train_ids):
@@ -490,6 +582,8 @@ def _adjust_semantic_score(
     elif sum(lexical for _, lexical in passage) >= _MIN_CONTAINED_WORDS and _one_edit_window(
         passage, host
     ):
+        return _lexical_score(cosine, _NEAR_CONTAINED_SCORE, threshold)
+    if boundary_match(eval_text, train_text):
         return _lexical_score(cosine, _NEAR_CONTAINED_SCORE, threshold)
     if split_pair:
         return _lexical_score(cosine, _SPLIT_COVER_SCORE, threshold)
@@ -562,6 +656,7 @@ def _faiss_matches(
     train_words: list[list[_PassageWord]],
     eval_words: list[list[_PassageWord]],
     *,
+    boundary_match: Callable[[str, str], bool],
     threshold: float,
     batch_size: int,
     show_progress: bool,
@@ -598,7 +693,9 @@ def _faiss_matches(
                 eval_ids[eval_idx],
                 train_ids[train_idx],
                 float(scores_all[eval_idx][rank]),
-                identical=eval_texts[eval_idx] == train_texts[train_idx],
+                eval_text=eval_texts[eval_idx],
+                train_text=train_texts[train_idx],
+                boundary_match=boundary_match,
                 split_pair=(eval_idx, train_idx) in split_pairs,
                 threshold=threshold,
             )
@@ -626,6 +723,7 @@ def _passage_matches(
     train_words: list[list[_PassageWord]],
     eval_words: list[list[_PassageWord]],
     *,
+    boundary_match: Callable[[str, str], bool],
     threshold: float,
     batch_size: int,
     show_progress: bool,
@@ -668,7 +766,9 @@ def _passage_matches(
                 eval_ids[eval_idx],
                 train_ids[train_idx],
                 cosine,
-                identical=eval_texts[eval_idx] == train_texts[train_idx],
+                eval_text=eval_texts[eval_idx],
+                train_text=train_texts[train_idx],
+                boundary_match=boundary_match,
                 split_pair=(eval_idx, train_idx) in split_pairs,
                 threshold=threshold,
             )
@@ -711,9 +811,10 @@ def find_semantic_matches(
     is below 1, including when *threshold* is higher than the cap. A higher
     threshold does not relabel the shorter text as the same document.
 
-    One inserted, substituted, or adjacently swapped word inside such a
-    passage stays at or above *threshold*, up to the identity cap, as does
-    deleting an interior word. Deleting an edge word leaves a verbatim span:
+    One inserted, substituted, or swapped word inside such a passage stays at
+    or above *threshold*, up to the identity cap. So do an interior deletion,
+    two intact blocks exchanging places, brackets, a short trailing comment,
+    or an underscore read as a word boundary. Deleting an edge word leaves a verbatim span:
     six or more tokens keep the containment cap, and a shorter span stays
     unmatched. A passage whose contiguous pieces of at least two words sit
     in different training rows stays at or above *threshold* up to the cap
@@ -760,6 +861,7 @@ def find_semantic_matches(
     train_words = passage_words[: len(train_texts)]
     eval_words = passage_words[len(train_texts) :]
     split_pairs = _split_passage_pairs(train_words, eval_words)
+    boundary_match = _boundary_matcher(model)
     windowed = any(
         len(segments) != 1 or segments[0] != text
         for segments, text in zip(train_segments, train_texts)
@@ -779,6 +881,7 @@ def find_semantic_matches(
             split_pairs,
             train_words,
             eval_words,
+            boundary_match=boundary_match,
             threshold=threshold,
             batch_size=batch_size,
             show_progress=show_progress,
@@ -793,6 +896,7 @@ def find_semantic_matches(
             split_pairs,
             train_words,
             eval_words,
+            boundary_match=boundary_match,
             threshold=threshold,
             batch_size=batch_size,
             show_progress=show_progress,

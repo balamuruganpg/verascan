@@ -268,9 +268,9 @@ verascan check --train train.jsonl --eval eval.jsonl --fail-above 0.01
 | Method | Detects | Optional dependency |
 | --- | --- | --- |
 | `exact` | Normalized verbatim duplicates. Invisible marks, unusual spaces, and mapped lookalike letters fold, including when the same mark appears between words and inside a word. | Core installation. |
-| `ngram` | Shared word passages, with 13-word grams by default. Mixed separators are resolved on either side of a pair. Grams that appear in too many training rows are dropped, and an incomplete overlap stays below 1. | Core installation. |
+| `ngram` | Shared word passages, with 13-word grams by default. Mixed separators are resolved on either side of a pair. Grams that appear in too many training rows are dropped. The score is the fraction of evaluation windows that share a retained gram, and an incomplete overlap stays below 1. | Core installation. |
 | `fuzzy` | Near-duplicates using MinHash Jaccard estimates, including texts with mixed separators and substantive edits. | Core installation. |
-| `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. A verbatim passage of at least six model tokens and two lexical words inside a longer document scores 0.9999. One inserted, substituted, or swapped word, an interior deletion, and a passage split into pieces of at least two words stay at or above the threshold up to that cap. A score of 1.0 means the passages agree. | `semantic` extra. |
+| `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. A verbatim passage of at least six model tokens and two lexical words inside a longer document scores 0.9999. One inserted, substituted, or swapped word, an interior deletion, and a passage split into pieces of at least two words stay at or above the threshold up to that cap. The same cap applies to exchanged blocks and passages with brackets, a short trailing comment, or a changed underscore separator. A score of 1.0 means the passages agree. | `semantic` extra. |
 
 For offline benchmark examples, `verascan audit --synthetic` uses small synthetic
 stand-ins. It does not measure contamination against the actual public benchmarks.
@@ -338,7 +338,7 @@ audit_report.by_benchmark()  # Matching pairs grouped by benchmark.
 ```
 
 Each `MatchRecord` has `eval_index`, `train_index`, `eval_text`, `train_text`,
-`score` and `method`. In 0.6.7, both fuzzy and semantic matches also carry
+`score` and `method`. In 0.6.8, both fuzzy and semantic matches also carry
 `raw_score`, the unrounded value used by `report.flagged(min_score=...)` and
 the dashboard minimum-similarity filter. HTML, PDF, and dashboard labels show
 that value with enough digits to recover the cutoff. Reports without

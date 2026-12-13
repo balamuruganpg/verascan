@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-13
+
+### Added
+
+- `verascan check --output-json` writes a JSON sidecar alongside a PDF or HTML
+  report.
+
+### Fixed
+
+- Semantic passage matching recognizes non-adjacent word swaps, exchanged
+  blocks, brackets, short trailing comments, and split identifiers.
+  Repetitive tails retain valid multi-row passage covers.
+- Matching folds Greek capital nu, canonically equivalent dotted I, and
+  typographic apostrophes and hyphens. Fuzzy matching recognizes underscores
+  used as word boundaries. N-gram scores count occurrences. N-gram matching
+  and report diffs preserve trailing numeric signs and decimal points.
+- Dataset errors identify malformed CSV rows and invalid Unicode by file and
+  location. Exact and fuzzy matching report unpaired surrogates as input
+  errors. JSON reports escape legacy surrogate values, and HTML names
+  omitted surrogates and NULs.
+- CLI output checks reject input and output aliases, including hard links.
+  Report commands create missing output parents. The CLI validates similarity
+  thresholds, rejects inapplicable Hugging Face options on `check`, and lists
+  each selected method once.
+- Cleaned and split exports keep integer values in columns that contain nulls.
+
 ## [0.6.7] - 2026-12-01
 
 ### Fixed

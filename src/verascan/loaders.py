@@ -11,18 +11,26 @@ Supported sources:
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
-from collections.abc import Iterable, Iterator
+import re
+import stat
+from collections import Counter
+from collections.abc import Generator, Iterable, Iterator
 from pathlib import Path
-from typing import Any, NamedTuple, TextIO, cast
+from typing import Any, NamedTuple, cast
 
 import pandas as pd
+
+from verascan.normalize import require_unicode_text
 
 # Type alias for anything the public API accepts as a dataset.
 DataInput = str | pd.DataFrame | list[str] | list[dict[str, Any]] | Any
 
 _HF_DATASET_TYPE: type | None = None
+_DATA_SUFFIXES = {".csv", ".jsonl", ".json"}
+_BAD_UTF8_BYTES = re.compile(r"[\udc80-\udcff]")
 
 
 class LoadedEval(NamedTuple):
@@ -46,32 +54,87 @@ def _get_hf_dataset_type() -> type | None:
     return _HF_DATASET_TYPE
 
 
-def _load_csv(path: str, column: str) -> pd.DataFrame:
+def _utf8_lines(path: str, *, newline: str | None = None) -> Generator[str, None, None]:
+    """Decode UTF-8 while keeping the physical line of a bad byte."""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline=newline) as fh:
+        for number, line in enumerate(fh, 1):
+            if number == 1:
+                line = line.removeprefix("\ufeff")
+            if _BAD_UTF8_BYTES.search(line):
+                try:
+                    line.encode("utf-8", errors="surrogateescape").decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise UnicodeDecodeError(
+                        exc.encoding,
+                        exc.object,
+                        exc.start,
+                        exc.end,
+                        f"{exc.reason} on line {number} of '{path}'",
+                    ) from exc
+            yield line
+
+
+def _load_csv(path: str, column: str) -> LoadedEval:
     """Read CSV cells as literal text, including NUL and a leading UTF-8 BOM.
 
     pandas' C parser stops a field at the first ``\\x00``. The stdlib reader
     keeps the same characters JSONL preserves, so a written CSV reloads unchanged.
     """
-    with open(path, encoding="utf-8-sig", newline="") as fh:
-        reader = csv.DictReader(fh)
-        fieldnames = list(reader.fieldnames or [])
+    lines = _utf8_lines(path, newline="")
+    reader = csv.reader(lines, strict=True)
+    start_line = 1
+    try:
+        fieldnames = next(reader, [])
+        duplicates = [name for name, count in Counter(fieldnames).items() if count > 1]
+        if duplicates:
+            raise ValueError(f"Duplicate CSV columns {duplicates} on line 1 of '{path}'.")
         if column not in fieldnames:
             raise KeyError(
                 f"Column '{column}' not found in CSV file '{path}'. Available columns: {fieldnames}"
             )
-        rows: list[dict[str, str]] = []
-        for row in reader:
-            # A blank line has no fields. An intentional empty cell is "".
-            if all(value is None for value in row.values()):
+        text_index = fieldnames.index(column)
+        texts: list[str] = []
+        rows: list[dict[str, Any]] = []
+        while True:
+            start_line = reader.line_num + 1
+            fields = next(reader, None)
+            if fields is None:
+                break
+            if not fields:
                 continue
-            rows.append({name: "" if row.get(name) is None else row[name] for name in fieldnames})
-    return pd.DataFrame(rows, columns=fieldnames)
+            location = f"on line {start_line} of '{path}'"
+            if len(fields) > len(fieldnames):
+                raise ValueError(f"Extra CSV fields {location}: {fields[len(fieldnames) :]!r}.")
+            if text_index >= len(fields):
+                raise ValueError(f"Missing text for '{column}' {location}.")
+            texts.append(fields[text_index])
+            rows.append(dict(zip(fieldnames, fields + [""] * (len(fieldnames) - len(fields)))))
+        return LoadedEval(texts, rows, fieldnames)
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV on line {start_line} of '{path}': {exc}") from exc
+    finally:
+        lines.close()
 
 
 def _text_value(value: Any, column: str, location: str) -> str:
     if not isinstance(value, str) and pd.api.types.is_scalar(value) and pd.isna(value):
         raise ValueError(f"Missing text for '{column}' {location}.")
-    return str(value)
+    text = str(value)
+    require_unicode_text(text, f" {location}")
+    return text
+
+
+def _validate_json_strings(value: Any, location: str) -> None:
+    """Check decoded JSON strings, including metadata and object keys."""
+    if isinstance(value, str):
+        require_unicode_text(value, f" {location}")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            require_unicode_text(key, f" {location}")
+            _validate_json_strings(item, location)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_json_strings(item, location)
 
 
 def _records_payload(rows: Iterable[tuple[Any, str]], column: str) -> LoadedEval:
@@ -92,37 +155,43 @@ def _records_payload(rows: Iterable[tuple[Any, str]], column: str) -> LoadedEval
     return LoadedEval(texts, records, list(columns) or [column])
 
 
-def _jsonl_rows(fh: TextIO, path: str) -> Iterator[tuple[Any, str]]:
+def _jsonl_rows(fh: Iterable[str], path: str) -> Iterator[tuple[Any, str]]:
     for line_no, line in enumerate(fh, start=1):
         if not line.strip():
             continue
         location = f"on line {line_no} of '{path}'"
         try:
-            yield json.loads(line), location
+            row = json.loads(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON {location}: {exc}") from exc
+        _validate_json_strings(row, location)
+        yield row, location
+
+
+def _json_document_rows(document: Any, path: str) -> Iterator[tuple[Any, str]]:
+    rows = document if isinstance(document, list) else [document]
+    for index, row in enumerate(rows, 1):
+        location = f"at row {index} of '{path}'"
+        _validate_json_strings(row, location)
+        yield row, location
 
 
 def _load_json_payload(path: str, column: str, *, lines: bool) -> LoadedEval:
-    # utf-8-sig accepts the same leading BOM pd.read_csv already accepted.
-    with open(path, encoding="utf-8-sig") as fh:
-        if lines:
-            return _records_payload(_jsonl_rows(fh, path), column)
+    if lines:
+        fh = _utf8_lines(path)
         try:
-            document = json.load(fh)
-        except json.JSONDecodeError as exc:
-            # Older releases treated .json files as JSON Lines. Re-open so a
-            # leading BOM is stripped again; seeking the same decoder can keep it.
-            if exc.msg != "Extra data" and exc.doc.strip():
-                raise ValueError(f"Invalid JSON in '{path}': {exc}") from exc
-        else:
-            rows = document if isinstance(document, list) else [document]
-            return _records_payload(
-                ((row, f"at row {index} of '{path}'") for index, row in enumerate(rows, 1)),
-                column,
-            )
-    with open(path, encoding="utf-8-sig") as fh:
-        return _records_payload(_jsonl_rows(fh, path), column)
+            return _records_payload(_jsonl_rows(fh, path), column)
+        finally:
+            fh.close()
+    content = "".join(_utf8_lines(path))
+    try:
+        document = json.loads(content)
+    except json.JSONDecodeError as exc:
+        # Older releases also accepted JSON Lines under the .json suffix.
+        if exc.msg != "Extra data" and content.strip():
+            raise ValueError(f"Invalid JSON in '{path}': {exc}") from exc
+        return _records_payload(_jsonl_rows(io.StringIO(content), path), column)
+    return _records_payload(_json_document_rows(document, path), column)
 
 
 def _load_dataframe(df: pd.DataFrame, column: str) -> list[str]:
@@ -154,6 +223,11 @@ def _is_file_path_syntax(source: str) -> bool:
     if source.startswith(("./", ".\\", "../", "..\\", "/", "\\")) or p.is_absolute():
         return True
     return p.suffix.lower() in {".csv", ".jsonl", ".json", ".tsv", ".parquet", ".txt"}
+
+
+def is_local_source(source: str) -> bool:
+    """Identify local paths, including directories and broken links."""
+    return _is_file_path_syntax(source) or os.path.lexists(source)
 
 
 def _process_hf_dataset(ds: Any, column: str) -> LoadedEval:
@@ -205,6 +279,8 @@ def load_eval_payload(
         if not source:
             return LoadedEval(texts=[], records=None, columns=None)
         if all(isinstance(item, str) for item in source):
+            for index, item in enumerate(source, 1):
+                require_unicode_text(item, f" at row {index} of the input list")
             return LoadedEval(texts=cast(list[str], source), records=None, columns=None)
         if all(isinstance(item, dict) for item in source):
             return _records_payload(
@@ -234,15 +310,10 @@ def load_eval_payload(
         path_obj = Path(path)
 
         # Existing local file
-        if path_obj.exists() and path_obj.is_file():
+        if path_obj.is_file():
             ext = path_obj.suffix.lower()
             if ext == ".csv":
-                df = _load_csv(path, column)
-                return LoadedEval(
-                    texts=df[column].tolist(),
-                    records=cast(list[dict[str, Any]], df.to_dict(orient="records")),
-                    columns=list(df.columns),
-                )
+                return _load_csv(path, column)
             if ext in {".jsonl", ".json"}:
                 return _load_json_payload(path, column, lines=ext == ".jsonl")
 
@@ -250,8 +321,9 @@ def load_eval_payload(
                 f"Unsupported file extension '{ext}' for '{path}'. Supported: .csv, .jsonl, .json"
             )
 
-        # Non-existent file path syntax
-        if _is_file_path_syntax(path):
+        if path_obj.is_dir():
+            raise IsADirectoryError(f"Dataset path '{path}' is a directory.")
+        if is_local_source(path):
             raise FileNotFoundError(
                 f"Not a data file: '{path}'. "
                 f"Pass a file path, list[str], DataFrame, or Hugging Face Dataset object."
@@ -332,6 +404,72 @@ def load_texts(
     ).texts
 
 
+def validate_dataset_output(path: str) -> None:
+    ext = Path(path).suffix.lower()
+    if ext not in _DATA_SUFFIXES:
+        raise ValueError(
+            f"Unsupported export extension '{ext}' for '{path}'. Supported: .csv, .jsonl, .json"
+        )
+
+
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def validate_output_paths(inputs: Iterable[object], outputs: dict[str, str | None]) -> None:
+    """Reject path and inode collisions before any destination is written."""
+    if not any(outputs.values()):
+        return
+    sources = [
+        (path, path.resolve(), _file_identity(path))
+        for source in inputs
+        if isinstance(source, (str, os.PathLike)) and is_local_source(os.fspath(source))
+        for path in [Path(source)]
+    ]
+    destinations: dict[str, tuple[Path, tuple[int, int] | None]] = {}
+    for option, output in outputs.items():
+        if not output:
+            continue
+        path = Path(output)
+        resolved = path.resolve()
+        identity = _file_identity(path)
+        for source, source_path, source_id in sources:
+            if resolved == source_path or (identity is not None and identity == source_id):
+                raise ValueError(
+                    f"{option} path '{output}' must differ from input dataset '{source}'."
+                )
+        for previous, (previous_path, previous_id) in destinations.items():
+            if resolved == previous_path or (identity is not None and identity == previous_id):
+                raise ValueError(f"{previous} and {option} must use different paths.")
+        if identity is not None and not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError(f"{option} path '{output}' must be a regular file.")
+        destinations[option] = resolved, identity
+
+
+def write_dataset_rows(
+    payload: LoadedEval,
+    indices: list[int],
+    path: str,
+    *,
+    column: str,
+) -> None:
+    """Export selected original rows without inferring column types."""
+    texts = [payload.texts[i] for i in indices] if payload.texts else []
+    if payload.records is None:
+        write_dataset(texts, path, column=column)
+        return
+    records = [payload.records[i] for i in indices]
+    columns = payload.columns
+    if columns is None:
+        columns = list(dict.fromkeys(key for row in payload.records for key in row))
+    frame = pd.DataFrame(records, columns=columns, dtype=object)
+    write_dataset(frame, path, column=column, texts=texts if payload.texts else None)
+
+
 def write_dataset(
     data: list[str] | pd.DataFrame,
     path: str,
@@ -339,13 +477,10 @@ def write_dataset(
     column: str,
     texts: list[str] | None = None,
 ) -> None:
-    """Export tabular data, using the loaded texts when column types were inferred."""
+    """Export a text list or a table, with optional preloaded text values."""
+    validate_dataset_output(path)
     dest = Path(path)
     ext = dest.suffix.lower()
-    if ext not in {".csv", ".jsonl", ".json"}:
-        raise ValueError(
-            f"Unsupported export extension '{ext}' for '{path}'. Supported: .csv, .jsonl, .json"
-        )
     if isinstance(data, list):
         frame = pd.DataFrame({column: data})
     elif texts is not None:

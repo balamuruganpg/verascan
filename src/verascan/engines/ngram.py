@@ -25,6 +25,7 @@ from verascan.normalize import (
     fold_layout,
     fold_parts,
     match_keys,
+    numeric_token,
 )
 from verascan.report import MatchRecord
 
@@ -40,6 +41,8 @@ def _is_punctuation(char: str) -> bool:
 
 
 def _strip_punctuation(word: str) -> str:
+    if number := numeric_token(word):
+        return number
     if word.isascii():
         return word.strip(string.punctuation)
     start, end = 0, len(word)
@@ -135,6 +138,19 @@ def _gram_in_layout(words: list[str], layout: FoldLayout) -> bool:
                 if not chars.startswith(word, cursor) or any(
                     hard for hard, _ in gaps[cursor + 1 : end]
                 ):
+                    break
+                # Numeric affixes belong to the gram when attached directly.
+                # A hard or chosen soft boundary leaves standalone punctuation.
+                left_edge, last = cursor, end
+                while (
+                    left_edge > 0
+                    and not has_boundary(left_edge)
+                    and _is_punctuation(chars[left_edge - 1])
+                ):
+                    left_edge -= 1
+                while last < len(chars) and not has_boundary(last) and _is_punctuation(chars[last]):
+                    last += 1
+                if (number := numeric_token(chars[left_edge:last])) and number != word:
                     break
                 cursor = end
                 boundary = has_boundary(cursor)
@@ -265,8 +281,8 @@ def find_ngram_matches(
     -------
     For each (eval, train) pair that shares at least *min_collisions*
     retained n-grams, ``score`` is the fraction of the eval example's
-    n-grams that also appear in that train document's retained set
-    (overlap ratio in ``[0, 1]``).
+    n-gram windows that also appear in that train document's retained set
+    (overlap ratio in ``[0, 1]``). Each occurrence counts in this fraction.
     """
     if n < 1:
         raise ValueError(f"n must be >= 1, got {n}")
@@ -285,7 +301,6 @@ def find_ngram_matches(
         best: dict[int, float] = {}
         for restricted_row, grams in index.readings(eval_text):
             overlap: Counter[int] = Counter()
-            collisions: Counter[int] = Counter()
             counts = Counter(grams)
             for gram, occurrences in counts.items():
                 rows = index.postings(gram)
@@ -294,11 +309,10 @@ def find_ngram_matches(
                 if restricted_row is not None:
                     rows = {restricted_row} if restricted_row in rows else set()
                 for train_idx in rows:
-                    overlap[train_idx] += 1
-                    collisions[train_idx] += occurrences
+                    overlap[train_idx] += occurrences
             for train_idx, count in overlap.items():
-                if collisions[train_idx] >= min_collisions:
-                    score = _stored_overlap(count, len(counts))
+                if count >= min_collisions:
+                    score = _stored_overlap(count, len(grams))
                     best[train_idx] = max(best.get(train_idx, 0.0), score)
 
         for train_idx, score in sorted(best.items()):

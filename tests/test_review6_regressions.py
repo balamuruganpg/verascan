@@ -177,7 +177,8 @@ def test_x7_mixed_separator_resolution_survives_a_substantive_edit() -> None:
     repeated = " ".join(["sharedword"] * 40)
     changed = repeated.replace("sharedword", "variant", 1)
     mixed = changed.replace(" ", "\u2063").replace("shared", "sha\u2063red")
-    for method, expected in (("fuzzy", [0.6016]), ("ngram", [0.5])):
+    # Only the first of 28 evaluation windows contains the changed word.
+    for method, expected in (("fuzzy", [0.6016]), ("ngram", [round(27 / 28, 4)])):
         assert _scores(repeated, changed, method, threshold=0) == expected
         assert _scores(repeated, mixed, method, threshold=0) == expected
 
