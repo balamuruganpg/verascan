@@ -338,7 +338,7 @@ audit_report.by_benchmark()  # Matching pairs grouped by benchmark.
 ```
 
 Each `MatchRecord` has `eval_index`, `train_index`, `eval_text`, `train_text`,
-`score` and `method`. In 0.6.8, both fuzzy and semantic matches also carry
+`score` and `method`. In 0.6.9, both fuzzy and semantic matches also carry
 `raw_score`, the unrounded value used by `report.flagged(min_score=...)` and
 the dashboard minimum-similarity filter. HTML, PDF, and dashboard labels show
 that value with enough digits to recover the cutoff. Reports without

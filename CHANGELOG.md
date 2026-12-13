@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.9] - 2026-12-13
+
+### Fixed
+
+- Semantic matching finds interior insertions in equal-length rows and
+  recognizes trailing comments of up to two words. Split passage covers use
+  the six-model-token minimum with two lexical words per piece. Unknown
+  tokens use their source spelling for lexical comparisons.
+- Dotted-I folding handles optional separators before the combining dot.
+  Fuzzy matching combines identifier underscores with mixed separators.
+  Mixed n-gram lookups keep leading numeric punctuation and count those
+  matches toward the document-frequency cap. Unicode quotes preserve the
+  numeric punctuation they enclose.
+- JSON and JSONL reject nonstandard numeric literals and diagnose invalid
+  Unicode in repeated object members. Cleaned and split JSON exports retain
+  the full precision of finite metadata floats.
+- HTML benchmark summaries and filters display omission markers for NULs and
+  unpaired surrogates. HTML and PDF diffs keep shared words unmarked across
+  optional separators. PDF names undrawable whitespace in whitespace-only
+  matches.
+
 ## [0.6.8] - 2026-12-13
 
 ### Added

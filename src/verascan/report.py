@@ -19,7 +19,7 @@ from markupsafe import Markup
 
 from verascan._version import __version__
 from verascan.loaders import LoadedEval, write_dataset_rows
-from verascan.normalize import comparison_token, format_compatible
+from verascan.normalize import aligned_word_spans, comparison_token, format_compatible
 
 _HIGH_CONTAMINATION_RATE = 0.05
 _HTML_OMISSIONS = re.compile(r"[\x00\ud800-\udfff]")
@@ -235,7 +235,7 @@ def _align_words(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, i
 
 def _word_diff_opcodes(
     train: str, eval_text: str
-) -> tuple[list[str], list[str], list[tuple[str, int, int, int, int]]]:
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list[tuple[str, int, int, int, int]]]:
     """Word alignment shared by the HTML report and the PDF report.
 
     See :func:`_align_words`. A repeated word that still appears on both
@@ -244,17 +244,16 @@ def _word_diff_opcodes(
     or a format character that changes how ``str.split`` cuts the line, is
     one unmarked span.
     """
-    train_words = train.split()
-    eval_words = eval_text.split()
+    train_spans = [match.span() for match in re.finditer(r"\S+", train)]
+    eval_spans = [match.span() for match in re.finditer(r"\S+", eval_text)]
     if format_compatible(train, eval_text):
-        if not train_words and not eval_words:
-            return train_words, eval_words, []
-        return (
-            train_words,
-            eval_words,
-            [("equal", 0, len(train_words), 0, len(eval_words))],
-        )
-    return train_words, eval_words, _align_words(train_words, eval_words)
+        equal = [("equal", 0, len(train_spans), 0, len(eval_spans))]
+        return train_spans, eval_spans, equal if train_spans or eval_spans else []
+    if resolved := aligned_word_spans(train, eval_text):
+        train_spans, eval_spans = resolved
+    train_words = [train[start:end] for start, end in train_spans]
+    eval_words = [eval_text[start:end] for start, end in eval_spans]
+    return train_spans, eval_spans, _align_words(train_words, eval_words)
 
 
 def stored_similarity(score: float, threshold: float) -> float:
@@ -302,9 +301,9 @@ def _word_diff_html(a: str, b: str) -> str:
     Escapes all input strings safely to prevent raw HTML/script injection
     when datasets contain code, XML, or special characters.
     """
-    a_words, b_words, opcodes = _word_diff_opcodes(a, b)
-    a_words = [html.escape(_visible_html_text(word)) for word in a_words]
-    b_words = [html.escape(_visible_html_text(word)) for word in b_words]
+    a_spans, b_spans, opcodes = _word_diff_opcodes(a, b)
+    a_words = [html.escape(_visible_html_text(a[start:end])) for start, end in a_spans]
+    b_words = [html.escape(_visible_html_text(b[start:end])) for start, end in b_spans]
     parts: list[str] = []
     for tag, i1, i2, j1, j2 in opcodes:
         if tag == "equal":
@@ -556,7 +555,7 @@ class ContaminationReport:
             timestamp=timestamp,
             version=__version__,
         )
-        Path(path).write_text(html_out, encoding="utf-8")
+        Path(path).write_text(_visible_html_text(html_out), encoding="utf-8")
 
     # ---- cleaned eval export -------------------------------------------- #
 

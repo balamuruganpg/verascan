@@ -13,14 +13,17 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import re
 import stat
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
+import numpy as np
 import pandas as pd
 
 from verascan.normalize import require_unicode_text
@@ -124,17 +127,34 @@ def _text_value(value: Any, column: str, location: str) -> str:
     return text
 
 
-def _validate_json_strings(value: Any, location: str) -> None:
-    """Check decoded JSON strings, including metadata and object keys."""
+class _JSONObject(NamedTuple):
+    pairs: list[tuple[str, Any]]
+
+
+class _InvalidJSONConstant(NamedTuple):
+    literal: str
+
+
+def _decode_json_value(value: Any, location: str) -> Any:
+    """Validate every member before duplicate keys can discard a value."""
+    if isinstance(value, _InvalidJSONConstant):
+        raise ValueError(f"Invalid JSON {location}: {value.literal} is not a JSON number.")
+    if isinstance(value, _JSONObject):
+        result = {}
+        for key, item in value.pairs:
+            require_unicode_text(key, f" {location}")
+            result[key] = _decode_json_value(item, location)
+        return result
+    if isinstance(value, list):
+        return [_decode_json_value(item, location) for item in value]
     if isinstance(value, str):
         require_unicode_text(value, f" {location}")
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            require_unicode_text(key, f" {location}")
-            _validate_json_strings(item, location)
-    elif isinstance(value, list):
-        for item in value:
-            _validate_json_strings(item, location)
+    return value
+
+
+def _parse_json(text: str) -> Any:
+    # Retain pairs and invalid numeric literals until the row location is known.
+    return json.loads(text, object_pairs_hook=_JSONObject, parse_constant=_InvalidJSONConstant)
 
 
 def _records_payload(rows: Iterable[tuple[Any, str]], column: str) -> LoadedEval:
@@ -161,19 +181,17 @@ def _jsonl_rows(fh: Iterable[str], path: str) -> Iterator[tuple[Any, str]]:
             continue
         location = f"on line {line_no} of '{path}'"
         try:
-            row = json.loads(line)
+            row = _parse_json(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON {location}: {exc}") from exc
-        _validate_json_strings(row, location)
-        yield row, location
+        yield _decode_json_value(row, location), location
 
 
 def _json_document_rows(document: Any, path: str) -> Iterator[tuple[Any, str]]:
     rows = document if isinstance(document, list) else [document]
     for index, row in enumerate(rows, 1):
         location = f"at row {index} of '{path}'"
-        _validate_json_strings(row, location)
-        yield row, location
+        yield _decode_json_value(row, location), location
 
 
 def _load_json_payload(path: str, column: str, *, lines: bool) -> LoadedEval:
@@ -185,7 +203,7 @@ def _load_json_payload(path: str, column: str, *, lines: bool) -> LoadedEval:
             fh.close()
     content = "".join(_utf8_lines(path))
     try:
-        document = json.loads(content)
+        document = _parse_json(content)
     except json.JSONDecodeError as exc:
         # Older releases also accepted JSON Lines under the .json suffix.
         if exc.msg != "Extra data" and content.strip():
@@ -470,6 +488,27 @@ def write_dataset_rows(
     write_dataset(frame, path, column=column, texts=texts if payload.texts else None)
 
 
+def _json_tabular_default(value: Any) -> Any:
+    # Preserve pandas' representations for timestamps and other non-JSON types.
+    return json.loads(pd.Series([value], dtype=object).to_json(orient="values"))[0]
+
+
+def _json_export_value(value: Any) -> Any:
+    """Keep finite floats at full precision and preserve tabular missing values."""
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {
+            str(_json_tabular_default(key) if isinstance(key, date) else key): _json_export_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, np.ndarray) and value.dtype.kind in "fo":
+        return _json_export_value(value.tolist())
+    if isinstance(value, (list, tuple)):
+        return [_json_export_value(item) for item in value]
+    return value
+
+
 def write_dataset(
     data: list[str] | pd.DataFrame,
     path: str,
@@ -490,5 +529,22 @@ def write_dataset(
     if ext == ".csv":
         # Quoting all fields preserves whitespace and embedded CR/LF, including in one-column CSVs.
         frame.to_csv(dest, index=False, quoting=csv.QUOTE_ALL)
-    else:
-        frame.to_json(dest, orient="records", lines=ext == ".jsonl", force_ascii=False)
+        return
+    if not frame.columns.is_unique:
+        raise ValueError("DataFrame columns must be unique for JSON record exports.")
+
+    encoder = json.JSONEncoder(
+        ensure_ascii=False, allow_nan=False, default=_json_tabular_default, separators=(",", ":")
+    )
+    lines = ext == ".jsonl"
+    with dest.open("w", encoding="utf-8", errors="backslashreplace") as output:
+        if not lines:
+            output.write("[")
+        for index, row in enumerate(frame.to_dict(orient="records")):
+            if index and not lines:
+                output.write(",")
+            output.write(encoder.encode(_json_export_value(row)))
+            if lines:
+                output.write("\n")
+        if not lines:
+            output.write("]")

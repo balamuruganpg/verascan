@@ -13,6 +13,7 @@ import re
 import string
 import unicodedata
 from difflib import SequenceMatcher
+from itertools import groupby
 from typing import NamedTuple
 
 # Lowercase letters that spoof Latin, applied after ``str.lower``.
@@ -70,6 +71,8 @@ _CONFUSABLES = str.maketrans(
 )
 _BEFORE_CASE = str.maketrans({"İ": "I", "Ν": "N", "‘": "'", "’": "'", "‐": "-", "‑": "-", "–": "-"})
 _IDENTIFIER_SEPARATOR = re.compile(r"(?<=[^\W_])_(?=[^\W_])")
+_SOFT_IDENTIFIER_SEPARATOR = re.compile(r"(?<=[^\W_])(\u200b*)_(?=\u200b*[^\W_])")
+_DOTTED_I_THROUGH_SOFT = re.compile(r"I\u200b+\u0307")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 # ASCII whitespace stays a real word boundary. Every other space can also
@@ -138,6 +141,7 @@ def _fold(text: str) -> str:
         else:
             chars.append(char)
     folded = unicodedata.normalize("NFKC", "".join(chars))
+    folded = _DOTTED_I_THROUGH_SOFT.sub("İ", folded)
     return folded.translate(_BEFORE_CASE).lower().translate(_CONFUSABLES).casefold()
 
 
@@ -191,7 +195,7 @@ class FoldLayout(NamedTuple):
     gaps: tuple[tuple[bool, bool], ...]
 
 
-def fold_layout(text: str) -> FoldLayout:
+def fold_layout(text: str, *, space_identifiers: bool = False) -> FoldLayout:
     """Decomposed characters and the gap before each character, plus the tail.
 
     A gap is ``(has hard space, has soft character)``. Combining marks
@@ -201,7 +205,10 @@ def fold_layout(text: str) -> FoldLayout:
     gaps: list[tuple[bool, bool]] = []
     hard = False
     soft = False
-    decomposed = unicodedata.normalize("NFD", _fold(text))
+    folded = _fold(text)
+    if space_identifiers:
+        folded = _SOFT_IDENTIFIER_SEPARATOR.sub(r"\1 ", folded)
+    decomposed = unicodedata.normalize("NFD", folded)
     for char in decomposed:
         if _is_soft(char):
             soft = True
@@ -284,10 +291,12 @@ def _common_prefix_length(left: str, right: str) -> int:
     return min(len(left), len(right))
 
 
-def aligned_readings(left: FoldLayout, right: FoldLayout) -> list[tuple[str, str]]:
-    """Resolve soft separators in shared spans, leaving text edits in place."""
+def _aligned_gaps(
+    left: FoldLayout, right: FoldLayout
+) -> tuple[list[tuple[bool, bool]], list[tuple[bool, bool]]]:
     if left > right:
-        return [(b, a) for a, b in aligned_readings(right, left)]
+        b_choices, a_choices = _aligned_gaps(right, left)
+        return a_choices, b_choices
     a, a_gaps = left
     b, b_gaps = right
     a_choices = list(a_gaps)
@@ -318,6 +327,12 @@ def aligned_readings(left: FoldLayout, right: FoldLayout) -> list[tuple[str, str
                 a_choices[i + offset] = (bh, False)
             if bso and not bh and (ah or (not aso and not b_choices[j + offset][0])):
                 b_choices[j + offset] = (ah, False)
+    return a_choices, b_choices
+
+
+def aligned_readings(left: FoldLayout, right: FoldLayout) -> list[tuple[str, str]]:
+    """Resolve soft separators in shared spans, leaving text edits in place."""
+    a_choices, b_choices = _aligned_gaps(left, right)
 
     def render(chars: str, gaps: list[tuple[bool, bool]], spaces: bool) -> str:
         return _collapse(
@@ -329,14 +344,82 @@ def aligned_readings(left: FoldLayout, right: FoldLayout) -> list[tuple[str, str
 
     return list(
         dict.fromkeys(
-            (render(a, a_choices, spaces), render(b, b_choices, spaces)) for spaces in (False, True)
+            (render(left.skeleton, a_choices, spaces), render(right.skeleton, b_choices, spaces))
+            for spaces in (False, True)
         )
     )
 
 
+def _source_layout(text: str) -> tuple[FoldLayout, list[tuple[int, int, int]]]:
+    """Fold word fragments while retaining their offsets in the original text."""
+    chars: list[str] = []
+    gaps: list[tuple[bool, bool]] = []
+    fragments: list[tuple[int, int, int]] = []
+    start = 0
+    hard = soft = False
+    for separator, group in groupby(text, lambda char: char.isspace() or _is_soft(char)):
+        piece = "".join(group)
+        end = start + len(piece)
+        if separator:
+            hard = any(char in "\u2028\u2029" or not _is_soft(char) for char in piece)
+            soft = not hard
+        else:
+            skeleton = fold_layout(piece).skeleton
+            if skeleton:
+                fragments.append((len(gaps), start, end))
+                chars.append(skeleton)
+                gaps.append((hard, soft))
+                gaps.extend([(False, False)] * (len(skeleton) - 1))
+                hard = soft = False
+        start = end
+    gaps.append((hard, soft))
+    return FoldLayout("".join(chars), tuple(gaps)), fragments
+
+
+def aligned_word_spans(
+    left: str, right: str
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]] | None:
+    """Resolve optional separators for the diff and return original text spans."""
+    if not any(_is_soft(char) for text in (left, right) if not text.isascii() for char in text):
+        return None
+    left_layout, left_fragments = _source_layout(left)
+    right_layout, right_fragments = _source_layout(right)
+    left_gaps, right_gaps = _aligned_gaps(left_layout, right_layout)
+
+    def spans(
+        text: str, fragments: list[tuple[int, int, int]], gaps: list[tuple[bool, bool]]
+    ) -> list[tuple[int, int]]:
+        words: list[tuple[int, int]] = []
+        for gap, start, end in fragments:
+            hard, soft = gaps[gap]
+            if words and not hard:
+                previous_start, previous_end = words[-1]
+                if not soft or not any(char.isspace() for char in text[previous_end:start]):
+                    words[-1] = (previous_start, end)
+                    continue
+            words.append((start, end))
+        return words
+
+    return spans(left, left_fragments, left_gaps), spans(right, right_fragments, right_gaps)
+
+
 def numeric_token(word: str) -> str | None:
     """Return a number-like token with its signs, decimal points and percent."""
-    number = word.lstrip(_NUMBER_LEADING_PUNCT).rstrip(_NUMBER_TRAILING_PUNCT)
+    if word.isascii():
+        number = word.lstrip(_NUMBER_LEADING_PUNCT).rstrip(_NUMBER_TRAILING_PUNCT)
+    else:
+        wrappers = {"Ps", "Pe", "Pi", "Pf"}
+        start, end = 0, len(word)
+        while start < end and (
+            word[start] in _NUMBER_LEADING_PUNCT or unicodedata.category(word[start]) in wrappers
+        ):
+            start += 1
+        while end > start and (
+            word[end - 1] in _NUMBER_TRAILING_PUNCT
+            or unicodedata.category(word[end - 1]) in wrappers
+        ):
+            end -= 1
+        number = word[start:end]
     return number if _NUMBER_PREFIX.match(number) else None
 
 

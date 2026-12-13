@@ -133,7 +133,7 @@ def _gram_in_layout(words: list[str], layout: FoldLayout) -> bool:
             left -= 1
         if left == 0 or has_boundary(left):
             cursor = start
-            for word in words:
+            for index, word in enumerate(words):
                 end = cursor + len(word)
                 if not chars.startswith(word, cursor) or any(
                     hard for hard, _ in gaps[cursor + 1 : end]
@@ -154,7 +154,11 @@ def _gram_in_layout(words: list[str], layout: FoldLayout) -> bool:
                     break
                 cursor = end
                 boundary = has_boundary(cursor)
+                next_word = words[index + 1] if index + 1 < len(words) else None
                 while cursor < len(chars) and _is_punctuation(chars[cursor]):
+                    # A sign or decimal point can start the next numeric word.
+                    if boundary and next_word is not None and chars.startswith(next_word, cursor):
+                        break
                     cursor += 1
                     boundary |= has_boundary(cursor)
                 if cursor < len(chars) and not boundary:

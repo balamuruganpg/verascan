@@ -8,6 +8,7 @@ above the threshold, so it is not used to decide membership.
 from __future__ import annotations
 
 from functools import lru_cache
+from itertools import product
 
 import numpy as np
 from datasketch import MinHash
@@ -15,6 +16,7 @@ from numpy.typing import NDArray
 from tqdm import tqdm
 
 from verascan.normalize import (
+    FoldLayout,
     FoldParts,
     aligned_readings,
     fold_layout,
@@ -103,7 +105,15 @@ def find_fuzzy_matches(
             train_identifiers[index] = signature(identifier)
     signatures = np.stack(train_deleted)
     spaced_signatures = np.stack(train_spaced)
-    layout = lru_cache(maxsize=256)(fold_layout)
+
+    @lru_cache(maxsize=256)
+    def layouts(text: str) -> tuple[FoldLayout, ...]:
+        literal = fold_layout(text)
+        if "_" in literal.skeleton:
+            identifier = fold_layout(text, space_identifiers=True)
+            if identifier != literal:
+                return literal, identifier
+        return (literal,)
 
     matches: list[MatchRecord] = []
     for eval_idx, eval_text in enumerate(
@@ -131,9 +141,14 @@ def find_fuzzy_matches(
         for train_idx in candidates:
             if scores[train_idx] >= 1.0:
                 continue
-            for left, right in aligned_readings(layout(train_texts[train_idx]), layout(eval_text)):
-                estimate = 1.0 if left == right else (signature(left) == signature(right)).mean()
-                scores[train_idx] = max(scores[train_idx], estimate)
+            for train_layout, eval_layout in product(
+                layouts(train_texts[train_idx]), layouts(eval_text)
+            ):
+                for left, right in aligned_readings(train_layout, eval_layout):
+                    estimate = 1.0 if left == right else (signature(left) == signature(right)).mean()
+                    scores[train_idx] = max(scores[train_idx], estimate)
+                if scores[train_idx] >= 1.0:
+                    break
         for train_idx in np.flatnonzero(scores >= threshold):
             # ``stored_similarity`` keeps the four-decimal score on the
             # admitting side of ``threshold``. Rounding 0.765625 down to

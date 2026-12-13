@@ -105,8 +105,8 @@ _MIN_CONTAINED_WORDS = 2
 _NEAR_CONTAINED_SCORE = 0.95
 # A passage split across documents is covered by pieces at least this long.
 _MIN_SPLIT_PIECE = 2
-_MIN_SPLIT_EVAL_WORDS = 6
 _SPLIT_COVER_SCORE = 0.90
+_MAX_TRAILING_COMMENT_WORDS = 2
 
 
 def _validate_semantic_threshold(threshold: float) -> None:
@@ -252,6 +252,20 @@ def _pair_contains(eval_ids: list[Any] | None, train_ids: list[Any] | None) -> b
 _PassageWord = tuple[tuple[Any, ...], bool]
 
 
+def _containment_ids(
+    ids: list[Any] | None, words: list[_PassageWord], unknown: set[Any]
+) -> list[Any] | None:
+    """Use the source spelling for unknown IDs without changing model input."""
+    if ids is None or not any(token in unknown for token in ids):
+        return ids
+    spelled = [token for tokens, _ in words for token in tokens]
+    # A slow tokenizer may tokenize words differently from a whole row.
+    # Use the annotated IDs only when the two tokenizations agree.
+    if [token[0] if isinstance(token, tuple) else token for token in spelled] != ids:
+        return None
+    return spelled
+
+
 def _eligible_words(words: list[_PassageWord]) -> bool:
     return (
         sum(lexical for _, lexical in words) >= _MIN_CONTAINED_WORDS
@@ -299,6 +313,21 @@ def _blocks_exchanged(passage: list[_PassageWord], segment: list[_PassageWord]) 
     return False
 
 
+def _insertion_window(passage: list[_PassageWord], host: list[_PassageWord]) -> bool:
+    window = len(passage) - 1
+    if window < _MIN_CONTAINED_WORDS:
+        return False
+    # In equal-length rows, require the insertion to be inside the passage.
+    edge_spans = (passage[1:], passage[:-1]) if len(passage) == len(host) else ()
+    for start in range(len(host) - window + 1):
+        segment = host[start : start + window]
+        if segment in edge_spans:
+            continue
+        if _eligible_words(segment) and _one_token_removed(segment, passage):
+            return True
+    return False
+
+
 def _one_edit_window(passage: list[_PassageWord], host: list[_PassageWord]) -> bool:
     """True when *passage* is one edit from a contiguous slice of *host*.
 
@@ -334,8 +363,6 @@ def _one_edit_window(passage: list[_PassageWord], host: list[_PassageWord]) -> b
             and _blocks_exchanged(passage, segment)
         ):
             return True
-    if length >= host_length:
-        return False
     # One deleted interior word leaves a passage one word shorter than the
     # original. An edge deletion is a verbatim span of the host, so it stays
     # on the containment path instead of borrowing the neighboring word.
@@ -347,17 +374,13 @@ def _one_edit_window(passage: list[_PassageWord], host: list[_PassageWord]) -> b
                 continue
             if _eligible_words(segment) and _one_token_removed(passage, segment):
                 return True
-    # One inserted word leaves a passage one word longer than the original.
-    window = length - 1
-    if window >= _MIN_CONTAINED_WORDS:
-        for start in range(host_length - window + 1):
-            segment = host[start : start + window]
-            if _eligible_words(segment) and _one_token_removed(segment, passage):
-                return True
-    return False
+    # Either row can contain the insertion when they have equal lengths.
+    return _insertion_window(passage, host) or (
+        length == host_length and _insertion_window(host, passage)
+    )
 
 
-def _tokenizer_words(tokenizer: Any, text: str) -> list[_PassageWord] | None:
+def _tokenizer_words(tokenizer: Any, text: str, unknown: set[Any]) -> list[_PassageWord] | None:
     """Group subword IDs by the fast tokenizer's pre-tokenization boundaries."""
     if not getattr(tokenizer, "is_fast", False):
         return None
@@ -368,24 +391,27 @@ def _tokenizer_words(tokenizer: Any, text: str) -> list[_PassageWord] | None:
         ids = []
         lexical = False
         for _, token_id, (start, end) in group:
-            ids.append(token_id)
-            lexical |= any(char.isalnum() for char in text[start:end])
+            surface = text[start:end]
+            ids.append((token_id, surface or text) if token_id in unknown else token_id)
+            lexical |= any(char.isalnum() for char in surface)
         words.append((tuple(ids), lexical))
     return words
 
 
-def _passage_words(model: Any, texts: list[str]) -> list[list[_PassageWord]]:
+def _passage_words(model: Any, texts: list[str], unknown: set[Any]) -> list[list[_PassageWord]]:
     tokenizer = getattr(model, "tokenizer", None)
 
     @lru_cache(maxsize=8192)
     def encode_word(word: str) -> _PassageWord:
         ids = _token_ids(tokenizer, word)
         lexical = any(char.isalnum() for char in word)
-        return (tuple(ids) if ids is not None else (word.lower(),), lexical)
+        if ids is None:
+            return (word.lower(),), lexical
+        return tuple((token, word) if token in unknown else token for token in ids), lexical
 
     @lru_cache(maxsize=256)
     def extract(text: str) -> list[_PassageWord]:
-        words = _tokenizer_words(tokenizer, text)
+        words = _tokenizer_words(tokenizer, text, unknown)
         if words is not None:
             return words
         return [word for word in map(encode_word, text.split()) if word[0]]
@@ -400,13 +426,17 @@ def _boundary_matcher(model: Any) -> Callable[[str, str], bool]:
     @lru_cache(maxsize=256)
     def reading(text: str) -> tuple[list[str], list[str], list[int], bool]:
         original = text.split()
-        has_comment = (
-            len(original) >= 3
-            and original[-2] == "#"
-            and any(char.isalnum() for char in original[-1])
-        )
-        if has_comment:
-            original = original[:-2]
+        has_comment = False
+        for length in range(1, _MAX_TRAILING_COMMENT_WORDS + 1):
+            marker = -length - 1
+            if (
+                len(original) > length + 1
+                and original[marker] == "#"
+                and any(char.isalnum() for word in original[-length:] for char in word)
+            ):
+                original = original[:marker]
+                has_comment = True
+                break
         words: list[str] = []
         offsets = []
         changed = has_comment
@@ -475,7 +505,7 @@ def _split_passage_pairs(
     return {
         (eval_index, doc_index)
         for eval_index, words in enumerate(eval_words)
-        if sum(lexical for _, lexical in words) >= _MIN_SPLIT_EVAL_WORDS
+        if _eligible_words(words)
         for doc_index in _split_cover_rows(words, doc_rows, positions)
     }
 
@@ -851,15 +881,26 @@ def find_semantic_matches(
 
     logger.info("Loading model '%s' ...", model_name)
     model = SentenceTransformer(model_name)
+    tokenizer = getattr(model, "tokenizer", None)
+    unknown = {
+        "[UNK]",
+        "<unk>",
+        getattr(tokenizer, "unk_token", None),
+        getattr(tokenizer, "unk_token_id", None),
+    } - {None}
     prepared_train = [_prepare_text(model, text) for text in train_texts]
     prepared_eval = [_prepare_text(model, text) for text in eval_texts]
     train_segments = [segments for segments, _ids in prepared_train]
     eval_segments = [segments for segments, _ids in prepared_eval]
-    train_ids = [ids for _segments, ids in prepared_train]
-    eval_ids = [ids for _segments, ids in prepared_eval]
-    passage_words = _passage_words(model, train_texts + eval_texts)
+    passage_words = _passage_words(model, train_texts + eval_texts, unknown)
     train_words = passage_words[: len(train_texts)]
     eval_words = passage_words[len(train_texts) :]
+    train_ids = [
+        _containment_ids(ids, words, unknown) for (_, ids), words in zip(prepared_train, train_words)
+    ]
+    eval_ids = [
+        _containment_ids(ids, words, unknown) for (_, ids), words in zip(prepared_eval, eval_words)
+    ]
     split_pairs = _split_passage_pairs(train_words, eval_words)
     boundary_match = _boundary_matcher(model)
     windowed = any(

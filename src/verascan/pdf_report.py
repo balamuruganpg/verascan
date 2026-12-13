@@ -54,23 +54,6 @@ def _safe(text: str) -> str:
     return html.escape(visible).replace("\n", "<br/>")
 
 
-def _word_spans(text: str) -> list[tuple[int, int]]:
-    """Spans of the words ``str.split`` would return, in the original string."""
-    spans: list[tuple[int, int]] = []
-    index = 0
-    length = len(text)
-    while index < length:
-        while index < length and text[index].isspace():
-            index += 1
-        if index >= length:
-            break
-        start = index
-        while index < length and not text[index].isspace():
-            index += 1
-        spans.append((start, index))
-    return spans
-
-
 def _show_slice(text: str) -> str:
     """Words in *text*, with omission notes for whitespace the font cannot draw.
 
@@ -101,8 +84,18 @@ def _show_slice(text: str) -> str:
 def _render_span(text: str, spans: list[tuple[int, int]], start: int, end: int) -> str:
     if start >= end:
         return ""
-    raw = text[spans[start][0] : spans[end - 1][1]]
-    return _safe(_show_slice(raw))
+    parts = []
+    cursor = spans[start][0]
+    for first, last in spans[start:end]:
+        # The aligner has chosen a boundary here. Only undrawable characters
+        # from that gap need to be named alongside the original words.
+        for char in text[cursor:first]:
+            shown = _show_text(char)
+            if shown != char:
+                parts.append(shown)
+        parts.append(_show_slice(text[first:last]))
+        cursor = last
+    return _safe(" ".join(parts))
 
 
 def _diff(train: str, eval_text: str) -> str:
@@ -111,9 +104,10 @@ def _diff(train: str, eval_text: str) -> str:
     # Align the same words HTML uses. ``str.split`` drops a tab, so a tab
     # between words is not a change. Undrawable whitespace is named from the
     # original span after that alignment, which keeps the note in one piece.
-    opcodes = _word_diff_opcodes(train, eval_text)[2]
-    train_spans = _word_spans(train)
-    eval_spans = _word_spans(eval_text)
+    train_spans, eval_spans, opcodes = _word_diff_opcodes(train, eval_text)
+    if not train_spans and not eval_spans:
+        visible = dict.fromkeys(_show_slice(text) for text in (train, eval_text))
+        return _safe(" ".join(part for part in visible if part)) or "(empty text)"
     parts: list[str] = []
     for tag, i, j, k, end in opcodes:
         if tag == "equal":
