@@ -169,28 +169,58 @@ class _JSONObject(NamedTuple):
 
 class _InvalidJSONConstant(NamedTuple):
     literal: str
+    detail: str = "is not a JSON number"
+
+
+def _json_too_deep(location: str) -> ValueError:
+    return ValueError(f"Invalid JSON {location}: JSON document is nested too deeply.")
 
 
 def _decode_json_value(value: Any, location: str) -> Any:
     """Validate every member before duplicate keys can discard a value."""
+    try:
+        return _walk_json_value(value, location)
+    except RecursionError as exc:
+        # Catch after the nested walk unwinds. Raising here still has stack.
+        raise _json_too_deep(location) from exc
+
+
+def _walk_json_value(value: Any, location: str) -> Any:
     if isinstance(value, _InvalidJSONConstant):
-        raise ValueError(f"Invalid JSON {location}: {value.literal} is not a JSON number.")
+        raise ValueError(f"Invalid JSON {location}: {value.literal} {value.detail}.")
     if isinstance(value, _JSONObject):
         result = {}
         for key, item in value.pairs:
             require_unicode_text(key, f" {location}")
-            result[key] = _decode_json_value(item, location)
+            result[key] = _walk_json_value(item, location)
         return result
     if isinstance(value, list):
-        return [_decode_json_value(item, location) for item in value]
+        return [_walk_json_value(item, location) for item in value]
     if isinstance(value, str):
         require_unicode_text(value, f" {location}")
     return value
 
 
+def _parse_json_float(text: str) -> float | _InvalidJSONConstant:
+    # A spelled-out number that overflows IEEE-754 becomes inf. parse_constant
+    # is not called for it, so keep the original token and reject it later.
+    try:
+        value = float(text)
+    except OverflowError:
+        return _InvalidJSONConstant(text, "is not a finite JSON number")
+    if not math.isfinite(value):
+        return _InvalidJSONConstant(text, "is not a finite JSON number")
+    return value
+
+
 def _parse_json(text: str) -> Any:
     # Retain pairs and invalid numeric literals until the row location is known.
-    return json.loads(text, object_pairs_hook=_JSONObject, parse_constant=_InvalidJSONConstant)
+    return json.loads(
+        text,
+        object_pairs_hook=_JSONObject,
+        parse_constant=_InvalidJSONConstant,
+        parse_float=_parse_json_float,
+    )
 
 
 def _records_payload(rows: Iterable[tuple[Any, str]], column: str) -> LoadedEval:
@@ -220,6 +250,8 @@ def _jsonl_rows(fh: Iterable[str], path: str) -> Iterator[tuple[Any, str]]:
             row = _parse_json(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON {location}: {exc}") from exc
+        except RecursionError as exc:
+            raise _json_too_deep(location) from exc
         yield _decode_json_value(row, location), location
 
 
@@ -245,6 +277,8 @@ def _load_json_payload(path: str, column: str, *, lines: bool) -> LoadedEval:
         if exc.msg != "Extra data" and content.strip():
             raise ValueError(f"Invalid JSON in '{path}': {exc}") from exc
         return _records_payload(_jsonl_rows(io.StringIO(content), path), column)
+    except RecursionError as exc:
+        raise _json_too_deep(f"in '{path}'") from exc
     return _records_payload(_json_document_rows(document, path), column)
 
 
@@ -533,6 +567,19 @@ def write_dataset_rows(
     write_dataset(frame, path, column=column, texts=texts if payload.texts else None)
 
 
+def _require_unique_json_columns(columns: Any, path: str) -> None:
+    """Reject repeated labels before a JSON or JSONL destination is opened."""
+    if Path(path).suffix.lower() not in {".json", ".jsonl"} or columns is None:
+        return
+    repeated = (
+        not columns.is_unique
+        if isinstance(columns, pd.Index)
+        else len(columns) != len(dict.fromkeys(columns))
+    )
+    if repeated:
+        raise ValueError("DataFrame columns must be unique for JSON record exports.")
+
+
 def _json_tabular_default(value: Any) -> Any:
     # Preserve pandas' representations for timestamps and other non-JSON types.
     return json.loads(pd.Series([value], dtype=object).to_json(orient="values"))[0]
@@ -575,8 +622,7 @@ def write_dataset(
         # Quoting all fields preserves whitespace and embedded CR/LF, including in one-column CSVs.
         frame.to_csv(dest, index=False, quoting=csv.QUOTE_ALL)
         return
-    if not frame.columns.is_unique:
-        raise ValueError("DataFrame columns must be unique for JSON record exports.")
+    _require_unique_json_columns(frame.columns, path)
 
     encoder = json.JSONEncoder(
         ensure_ascii=False, allow_nan=False, default=_json_tabular_default, separators=(",", ":")

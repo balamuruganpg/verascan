@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-14
+
+### Fixed
+
+- JSON and JSONL numbers that do not fit in a finite float are rejected,
+  including when a later duplicate member would have replaced them. The check
+  exits 2 and does not scan or write a report.
+- Split rejects repeated column labels on every JSON or JSONL destination
+  before opening any output, so a failed export leaves earlier files in place.
+- A JSON document nested too deeply exits 2 with the file name instead of the
+  interpreter's recursion message.
+
 ## [0.7.1] - 2026-12-14
 
 ### Fixed
