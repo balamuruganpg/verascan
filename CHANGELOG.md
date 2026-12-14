@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-14
+
+### Fixed
+
+- JSON and JSONL exports reject column labels that become the same key after
+  string conversion, such as `"1"` and `1`, before opening the destination.
+  CSV export keeps those columns. The original string column keeps its header,
+  so reloading it returns the text that was scored.
+- A dataset value nested too deeply raises ValueError before a cleaned,
+  flagged, or split export opens any destination.
+- A Decimal that is not a finite JSON number raises ValueError before any
+  split or cleaned export opens a destination. Non-finite Python and NumPy
+  floats are still written as JSON null.
+
 ## [0.7.2] - 2026-12-14
 
 ### Fixed

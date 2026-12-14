@@ -18,11 +18,12 @@ from verascan.core import _validate_methods, check
 from verascan.loaders import (
     DataInput,
     LoadedEval,
+    _commit_dataset_text,
+    _render_dataset_rows,
     _require_unique_json_columns,
     load_eval_payload,
     validate_dataset_output,
     validate_output_paths,
-    write_dataset_rows,
 )
 from verascan.report import (
     calculate_contamination_rate,
@@ -268,21 +269,23 @@ def _split_loaded(
         ngram_max_count,
         threshold,
     )
-    train_data = payload.take(train_indices)
-    eval_data = payload.take(eval_indices)
 
     exports = [(output_train, train_indices), (output_eval, eval_indices)]
-    # The JSON writer rejects repeated labels only after a CSV sibling may
-    # already have been replaced. Check every JSON destination first.
+    # Render every destination before opening one, and before materializing the
+    # returned frames. A bad JSON value must not commit one file or surface as
+    # an unrelated conversion error.
     columns = payload.frame.columns if payload.frame is not None else payload.columns
-    for output, _ in exports:
+    pending: list[tuple[str, str]] = []
+    for output, indices in exports:
         if output:
             validate_dataset_output(output)
             _require_unique_json_columns(columns, output)
-    for output, indices in exports:
-        if output:
-            Path(output).parent.mkdir(parents=True, exist_ok=True)
-            write_dataset_rows(payload, indices, output, column=column)
+            pending.append((output, _render_dataset_rows(payload, indices, output, column=column)))
+    train_data = payload.take(train_indices)
+    eval_data = payload.take(eval_indices)
+    for output, text in pending:
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        _commit_dataset_text(output, text)
 
     summary = SplitResult(
         n,

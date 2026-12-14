@@ -247,8 +247,19 @@ report.to_contaminated("eval-flagged.jsonl")
 
 Cleaned, flagged and split DataFrames preserve repeated metadata column labels
 and retain exact integers beside nulls. The text column must identify a single
-column. JSON and JSONL dataset exports require unique column labels. CSV exports
-with unique headers can be reloaded with long text fields intact.
+column. JSON and JSONL dataset exports require unique column labels. Labels that
+stay distinct in Python but share a JSON key, such as `"1"` and `1`, are
+repeated labels: the export raises `ValueError` before it opens the destination,
+and the previous file stays in place. CSV export keeps those columns. The
+original string column keeps its header, so reloading it returns the text that
+was scored, and the other column is written under a distinct header such as
+`1 [int]`. CSV exports with unique headers can be reloaded with long text
+fields intact.
+
+A dataset value nested too deeply raises `ValueError` (`Dataset value is nested
+too deeply.`) before a cleaned, flagged, or split export opens any destination.
+A `Decimal` that is not a finite JSON number does the same. Non-finite Python
+and NumPy floats are still written as JSON null.
 
 The legacy self-contained HTML export remains available through
 `report.to_html("report.html")`. PDF and the JSON dashboard are the primary
