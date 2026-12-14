@@ -398,9 +398,7 @@ def _tokenizer_words(tokenizer: Any, text: str, unknown: set[Any]) -> list[_Pass
     return words
 
 
-def _passage_words(model: Any, texts: list[str], unknown: set[Any]) -> list[list[_PassageWord]]:
-    tokenizer = getattr(model, "tokenizer", None)
-
+def _passage_word_reader(tokenizer: Any, unknown: set[Any]) -> Callable[[str], list[_PassageWord]]:
     @lru_cache(maxsize=8192)
     def encode_word(word: str) -> _PassageWord:
         ids = _token_ids(tokenizer, word)
@@ -416,23 +414,26 @@ def _passage_words(model: Any, texts: list[str], unknown: set[Any]) -> list[list
             return words
         return [word for word in map(encode_word, text.split()) if word[0]]
 
-    return [extract(text) for text in texts]
+    return extract
 
 
-def _boundary_matcher(model: Any) -> Callable[[str, str], bool]:
+def _boundary_matcher(
+    tokenizer: Any, passage_words: Callable[[str], list[_PassageWord]]
+) -> Callable[[str, str], bool]:
     """Build the near-passage check for brackets, comments and identifiers."""
-    tokenizer = getattr(model, "tokenizer", None)
 
     @lru_cache(maxsize=256)
     def reading(text: str) -> tuple[list[str], list[str], list[int], bool]:
         original = text.split()
         has_comment = False
-        for length in range(1, _MAX_TRAILING_COMMENT_WORDS + 1):
-            marker = -length - 1
-            if (
-                len(original) > length + 1
-                and original[marker] == "#"
-                and any(char.isalnum() for word in original[-length:] for char in word)
+        first_marker = max(1, len(original) - _MAX_TRAILING_COMMENT_WORDS - 1)
+        for marker in range(len(original) - 1, first_marker - 1, -1):
+            if not original[marker].startswith("#"):
+                continue
+            attached = original[marker][1:]
+            comment = ([attached] if attached else []) + original[marker + 1 :]
+            if 1 <= len(comment) <= _MAX_TRAILING_COMMENT_WORDS and any(
+                char.isalnum() for word in comment for char in word
             ):
                 original = original[:marker]
                 has_comment = True
@@ -462,9 +463,7 @@ def _boundary_matcher(model: Any) -> Callable[[str, str], bool]:
         (passage, raw, _, _), (host, host_raw, offsets, _) = sorted(
             (left_reading, right_reading), key=lambda item: len(item[0])
         )
-        if sum(any(char.isalnum() for char in word) for word in passage) < _MIN_CONTAINED_WORDS:
-            return False
-        if not (enough_tokens(" ".join(passage)) and enough_tokens(" ".join(raw))):
+        if not (_eligible_words(passage_words(" ".join(passage))) and enough_tokens(" ".join(raw))):
             return False
         for start in range(len(host) - len(passage) + 1):
             end = start + len(passage)
@@ -892,17 +891,18 @@ def find_semantic_matches(
     prepared_eval = [_prepare_text(model, text) for text in eval_texts]
     train_segments = [segments for segments, _ids in prepared_train]
     eval_segments = [segments for segments, _ids in prepared_eval]
-    passage_words = _passage_words(model, train_texts + eval_texts, unknown)
-    train_words = passage_words[: len(train_texts)]
-    eval_words = passage_words[len(train_texts) :]
+    passage_words = _passage_word_reader(tokenizer, unknown)
+    train_words = [passage_words(text) for text in train_texts]
+    eval_words = [passage_words(text) for text in eval_texts]
     train_ids = [
-        _containment_ids(ids, words, unknown) for (_, ids), words in zip(prepared_train, train_words)
+        _containment_ids(ids, words, unknown)
+        for (_, ids), words in zip(prepared_train, train_words)
     ]
     eval_ids = [
         _containment_ids(ids, words, unknown) for (_, ids), words in zip(prepared_eval, eval_words)
     ]
     split_pairs = _split_passage_pairs(train_words, eval_words)
-    boundary_match = _boundary_matcher(model)
+    boundary_match = _boundary_matcher(tokenizer, passage_words)
     windowed = any(
         len(segments) != 1 or segments[0] != text
         for segments, text in zip(train_segments, train_texts)

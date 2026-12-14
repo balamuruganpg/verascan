@@ -200,7 +200,7 @@ def test_hunt7_11_json_exports_preserve_metadata_precision(tmp_path, train_file,
 
 
 @pytest.mark.parametrize("char", ["\ud800", "\0"])
-def test_hunt7_12_html_benchmark_filters_use_visible_labels(tmp_path, char):
+def test_hunt7_12_html_benchmark_filters_display_visible_labels(tmp_path, char):
     label = f"bench{char}"
     report = AuditReport(
         train_size=1,
@@ -216,7 +216,8 @@ def test_hunt7_12_html_benchmark_filters_use_visible_labels(tmp_path, char):
     rendered = output.read_text(encoding="utf-8")
     assert char not in rendered
     visible = f"bench[U+{ord(char):04X} omitted]"
-    assert re.findall(r"data-benchmark='(bench[^']*)'", rendered) == [visible, visible]
+    assert f"{visible} <span class='count-chip'>1</span>" in rendered
+    assert re.findall(r"data-benchmark='([^']*)'", rendered) == ["0", "0"]
     assert report.benchmarks == [label]
 
 

@@ -649,7 +649,7 @@
         All Benchmarks <span class='count-chip'>{{ matches | length }}</span>
       </button>
       {% for bm in report.benchmarks %}
-      <button class='filter-btn benchmark-btn' onclick='filterBenchmark(this)' data-benchmark='{{ bm }}'>
+      <button class='filter-btn benchmark-btn' onclick='filterBenchmark(this)' data-benchmark='{{ benchmark_keys[bm] }}'>
         {{ bm }} <span class='count-chip'>{{ report.benchmark_counts.get(bm, 0) if report.benchmark_counts else 0 }}</span>
       </button>
       {% endfor %}
@@ -660,7 +660,7 @@
   <!-- Flagged Pairs List -->
   <section class='matches-list' id='matchesList'>
     {% for m in matches %}
-    <div class='match-card' data-method='{{ m.method }}' data-benchmark='{{ m.benchmark or "" }}' data-score='{{ m.score }}' data-eval-idx='{{ m.eval_index }}' data-train-idx='{{ m.train_index }}' data-text='{{ m.eval_text }} {{ m.train_text }}'>
+    <div class='match-card' data-method='{{ m.method }}' data-benchmark='{{ m.benchmark_key }}' data-score='{{ m.score }}' data-eval-idx='{{ m.eval_index }}' data-train-idx='{{ m.train_index }}' data-text='{{ m.eval_text }} {{ m.train_text }}'>
       <div class='match-card-header'>
         <div class='match-card-left'>
           <span class='match-idx'>#{{ loop.index }}</span>

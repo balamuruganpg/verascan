@@ -83,6 +83,7 @@ _SOFT_MARKS = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
 _NUMBER_PREFIX = re.compile(r"[+\-−]?\.?\d")
 _NUMBER_LEADING_PUNCT = string.punctuation.translate(str.maketrans("", "", "-+."))
 _NUMBER_TRAILING_PUNCT = string.punctuation.translate(str.maketrans("", "", "%-+."))
+_NUMBER_WRAPPERS = {"Ps", "Pe", "Pi", "Pf"}
 
 
 def space_identifier_separators(text: str) -> str:
@@ -142,7 +143,9 @@ def _fold(text: str) -> str:
             chars.append(char)
     folded = unicodedata.normalize("NFKC", "".join(chars))
     folded = _DOTTED_I_THROUGH_SOFT.sub("İ", folded)
-    return folded.translate(_BEFORE_CASE).lower().translate(_CONFUSABLES).casefold()
+    # Map the base letter even when a canonical accent has composed with it.
+    decomposed = unicodedata.normalize("NFD", folded.translate(_BEFORE_CASE).lower())
+    return unicodedata.normalize("NFC", decomposed.translate(_CONFUSABLES).casefold())
 
 
 def _collapse(text: str) -> str:
@@ -321,11 +324,13 @@ def _aligned_gaps(
         for offset in range(size + 1):
             ah, aso = a_gaps[i + offset]
             bh, bso = b_gaps[j + offset]
-            # An edit can align one gap at the ends of two blocks. A real
-            # word break takes precedence over a no-gap alignment there.
-            if aso and not ah and (bh or (not bso and not a_choices[i + offset][0])):
+            # Only elide a separator based on matching characters on both
+            # sides of it. At an edit boundary the neighboring words may
+            # differ, so keep the optional break available there.
+            inside = 0 < offset < size
+            if aso and not ah and (bh or (inside and not bso and not a_choices[i + offset][0])):
                 a_choices[i + offset] = (bh, False)
-            if bso and not bh and (ah or (not aso and not b_choices[j + offset][0])):
+            if bso and not bh and (ah or (inside and not aso and not b_choices[j + offset][0])):
                 b_choices[j + offset] = (ah, False)
     return a_choices, b_choices
 
@@ -408,15 +413,16 @@ def numeric_token(word: str) -> str | None:
     if word.isascii():
         number = word.lstrip(_NUMBER_LEADING_PUNCT).rstrip(_NUMBER_TRAILING_PUNCT)
     else:
-        wrappers = {"Ps", "Pe", "Pi", "Pf"}
         start, end = 0, len(word)
         while start < end and (
-            word[start] in _NUMBER_LEADING_PUNCT or unicodedata.category(word[start]) in wrappers
+            word[start] in _NUMBER_LEADING_PUNCT
+            or word[start] in "¡¿"
+            or unicodedata.category(word[start]) in _NUMBER_WRAPPERS
         ):
             start += 1
         while end > start and (
             word[end - 1] in _NUMBER_TRAILING_PUNCT
-            or unicodedata.category(word[end - 1]) in wrappers
+            or unicodedata.category(word[end - 1]) in _NUMBER_WRAPPERS
         ):
             end -= 1
         number = word[start:end]

@@ -17,10 +17,12 @@ import math
 import os
 import re
 import stat
+import sys
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator
 from datetime import date
 from pathlib import Path
+from threading import Lock
 from typing import Any, NamedTuple, cast
 
 import numpy as np
@@ -34,6 +36,7 @@ DataInput = str | pd.DataFrame | list[str] | list[dict[str, Any]] | Any
 _HF_DATASET_TYPE: type | None = None
 _DATA_SUFFIXES = {".csv", ".jsonl", ".json"}
 _BAD_UTF8_BYTES = re.compile(r"[\udc80-\udcff]")
+_CSV_LIMIT_LOCK = Lock()
 
 
 class LoadedEval(NamedTuple):
@@ -42,6 +45,20 @@ class LoadedEval(NamedTuple):
     texts: list[str]
     records: list[dict[str, Any]] | None = None
     columns: list[str] | None = None
+
+    def take(self, indices: list[int]) -> list[str] | pd.DataFrame:
+        """Return original rows in order, preserving nullable integer values."""
+        if self.records is None:
+            return [self.texts[i] for i in indices]
+
+        frame = pd.DataFrame(self.records, columns=self.columns, dtype=object)
+        for position, (_, series) in enumerate(frame.items()):
+            # NumPy's inferred float dtype would round an integer beside a
+            # null. Keep the original objects in those columns.
+            if series.hasnans and pd.api.types.infer_dtype(series, skipna=True) == "integer":
+                continue
+            frame.isetitem(position, series.infer_objects())
+        return cast("pd.DataFrame", frame.iloc[indices].reset_index(drop=True))
 
 
 def _get_hf_dataset_type() -> type | None:
@@ -83,6 +100,22 @@ def _load_csv(path: str, column: str) -> LoadedEval:
     pandas' C parser stops a field at the first ``\\x00``. The stdlib reader
     keeps the same characters JSONL preserves, so a written CSV reloads unchanged.
     """
+    # The reader uses a process-wide limit while the writer has no field
+    # limit. Restore it after parsing, including when concurrent loads fail.
+    with _CSV_LIMIT_LOCK:
+        previous_limit = csv.field_size_limit()
+        try:
+            try:
+                csv.field_size_limit(sys.maxsize)
+            except OverflowError:
+                # Some Python builds use a 32-bit C long for the limit.
+                csv.field_size_limit(2**31 - 1)
+            return _read_csv(path, column)
+        finally:
+            csv.field_size_limit(previous_limit)
+
+
+def _read_csv(path: str, column: str) -> LoadedEval:
     lines = _utf8_lines(path, newline="")
     reader = csv.reader(lines, strict=True)
     start_line = 1

@@ -111,6 +111,11 @@ def _require_report_suffix(path: str) -> None:
         raise ValueError("Report output must end in .pdf, .json, or .html.")
 
 
+def _require_json_sidecar_suffix(path: str | None) -> None:
+    if path and Path(path).suffix.lower() != ".json":
+        raise ValueError("--output-json must end in .json.")
+
+
 def _write_report(report: ContaminationReport, path: str, *, label_format: bool = True) -> None:
     extension = Path(path).suffix.lower()
     if extension == ".pdf":
@@ -182,7 +187,7 @@ def check(
         help="Write decontaminated eval set to this path (.csv, .jsonl, or .json).",
     ),
     output_json: str | None = typer.Option(
-        None, "--output-json", help="Write machine-readable JSON report to this path."
+        None, "--output-json", help="Write a machine-readable JSON report to a .json path."
     ),
     train_split: str | None = typer.Option(
         None,
@@ -215,6 +220,7 @@ def check(
         )
         if output:
             _require_report_suffix(output)
+        _require_json_sidecar_suffix(output_json)
         if output_cleaned:
             validate_dataset_output(output_cleaned)
         if train_split is not None and is_local_source(train):
@@ -275,7 +281,7 @@ def gpu(
         "report.pdf", "--output", "-o", help="Report path: .pdf, .json, or .html."
     ),
     output_json: str | None = typer.Option(
-        None, "--output-json", help="JSON sidecar for the dashboard."
+        None, "--output-json", help="JSON sidecar (.json) for the dashboard."
     ),
     synthetic: bool = typer.Option(False, "--synthetic", help="Use offline benchmark stand-ins."),
     no_progress: bool = typer.Option(False, "--no-progress"),
@@ -289,6 +295,7 @@ def gpu(
         if extension not in {".pdf", ".json", ".html"}:
             raise ValueError("GPU report output must end in .pdf, .json, or .html.")
         validate_output_paths((train,), {"--output": output, "--output-json": output_json})
+        _require_json_sidecar_suffix(output_json)
         info = cuda_info(device)
         typer.echo(
             f"CUDA device: {info['name']} ({info['device']}); runtime {info['cuda_version']}"
@@ -443,7 +450,7 @@ def audit(
     output_json: str | None = typer.Option(
         None,
         "--output-json",
-        help="Write machine-readable JSON report to this path.",
+        help="Write a machine-readable JSON report to a .json path.",
     ),
     synthetic: bool = typer.Option(
         False,
@@ -482,6 +489,7 @@ def audit(
         validate_output_paths((train,), {"--output": output, "--output-json": output_json})
         if output:
             _require_report_suffix(output)
+        _require_json_sidecar_suffix(output_json)
         report = run_audit(
             train=train,
             benchmarks=benchmark_list,

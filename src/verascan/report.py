@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pandas as pd
 from jinja2 import Template
@@ -164,13 +164,7 @@ def _surplus_opcodes(
 
 
 def _align_words(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, int]]:
-    """Levenshtein word alignment. Ties stay on the diagonal.
-
-    One substitution costs the same as one insertion or one deletion. When
-    those costs tie, the diagonal edit wins, so a repeated token is replaced
-    where it changed. A shifted longest-match can instead strike copies that
-    appear on both sides and draw the real change at the other end.
-    """
+    """Minimize word edits, keeping the most unchanged words among tied paths."""
     a_keys = _token_keys(a)
     b_keys = _token_keys(b)
     if a_keys == b_keys or Counter(a_keys) == Counter(b_keys):
@@ -187,49 +181,41 @@ def _align_words(a: list[str], b: list[str]) -> list[tuple[str, int, int, int, i
     width = m + 1
     dist = [0] * ((n + 1) * width)
     parent = bytearray((n + 1) * width)
+    # One edit costs more than all the possible unchanged words combined.
+    # Score suffixes so the diagonal tie-break keeps the earliest repeated word.
+    edit_cost = min(n, m) + 1
 
     def at(i: int, j: int) -> int:
         return i * width + j
 
-    for i in range(1, n + 1):
-        dist[at(i, 0)] = i
-        parent[at(i, 0)] = 2
-    for j in range(1, m + 1):
-        dist[at(0, j)] = j
-        parent[at(0, j)] = 3
-    for i in range(1, n + 1):
-        token = a_keys[i - 1]
-        for j in range(1, m + 1):
-            same = token == b_keys[j - 1]
-            diagonal = dist[at(i - 1, j - 1)] + (0 if same else 1)
-            best = diagonal
+    for i in range(n - 1, -1, -1):
+        dist[at(i, m)] = (n - i) * edit_cost
+        parent[at(i, m)] = 2
+    for j in range(m - 1, -1, -1):
+        dist[at(n, j)] = (m - j) * edit_cost
+        parent[at(n, j)] = 3
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            same = a_keys[i] == b_keys[j]
+            best = dist[at(i + 1, j + 1)] + (-1 if same else edit_cost)
             how = 0 if same else 1
-            delete = dist[at(i - 1, j)] + 1
+            delete = dist[at(i + 1, j)] + edit_cost
             if delete < best:
                 best = delete
                 how = 2
-            insert = dist[at(i, j - 1)] + 1
+            insert = dist[at(i, j + 1)] + edit_cost
             if insert < best:
                 best = insert
                 how = 3
             dist[at(i, j)] = best
             parent[at(i, j)] = how
     steps: list[tuple[int, int, int]] = []
-    i = n
-    j = m
-    while i > 0 or j > 0:
+    i = j = 0
+    while i < n or j < m:
         how = parent[at(i, j)]
-        if how in (0, 1):
-            steps.append((how, i - 1, j - 1))
-            i -= 1
-            j -= 1
-        elif how == 2:
-            steps.append((2, i - 1, j))
-            i -= 1
-        else:
-            steps.append((3, i, j - 1))
-            j -= 1
-    steps.reverse()
+        steps.append((how, i, j))
+        i += how != 3
+        j += how != 2
     return _steps_to_opcodes(steps)
 
 
@@ -521,6 +507,9 @@ class ContaminationReport:
     def to_html(self, path: str) -> None:
         """Render a self-contained, modern HTML report."""
         report = self.to_dict()
+        benchmark_keys = {
+            name: str(index) for index, name in enumerate(report.get("benchmarks", []))
+        }
         enriched = []
         for m, match_dict in zip(self.matches, report["matches"]):
             benchmark = match_dict.get("benchmark")
@@ -538,6 +527,9 @@ class ContaminationReport:
                     "benchmark": _visible_html_text(benchmark)
                     if isinstance(benchmark, str)
                     else benchmark,
+                    "benchmark_key": benchmark_keys.get(benchmark, "")
+                    if isinstance(benchmark, str)
+                    else "",
                     "score_label": format_match_score(m.score, m.raw_score),
                     "diff_html": Markup(_word_diff_html(m.train_text, m.eval_text)),
                 }
@@ -547,6 +539,7 @@ class ContaminationReport:
         html_out = _HTML_TEMPLATE.render(
             report=report,
             matches=enriched,
+            benchmark_keys=benchmark_keys,
             status=self.contamination_status,
             criteria=self.matching_criteria,
             flagged_examples=len(self.contaminated_indices()),
@@ -580,12 +573,7 @@ class ContaminationReport:
 
     def _slice_eval(self, indices: list[int]) -> list[str] | pd.DataFrame:
         self._require_eval_source()
-        if self.eval_records is not None:
-            frame = pd.DataFrame(self.eval_records, columns=self.eval_columns)
-            if not indices:
-                return cast("pd.DataFrame", frame.iloc[0:0].copy())
-            return cast("pd.DataFrame", frame.iloc[indices].reset_index(drop=True))
-        return [self.eval_texts[i] for i in indices]
+        return LoadedEval(self.eval_texts, self.eval_records, self.eval_columns).take(indices)
 
     def cleaned_eval(self) -> list[str] | pd.DataFrame:
         """Return evaluation examples that were **not** flagged as contaminated.

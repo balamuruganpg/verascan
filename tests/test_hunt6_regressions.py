@@ -54,9 +54,9 @@ def test_hunt6_1_duplicate_csv_header_is_a_user_error(tmp_path, datasets, comman
 
 
 def test_hunt6_2_csv_parser_error_is_a_user_error(tmp_path, datasets):
-    path = tmp_path / "long.csv"
-    path.write_text('text\n"' + "A" * (csv.field_size_limit() + 1) + '"\n', encoding="utf-8")
-    _user_error(_check((path, datasets[1])), "long.csv", "line 2", "field larger")
+    path = tmp_path / "unclosed.csv"
+    path.write_text('text\n"unclosed\n', encoding="utf-8")
+    _user_error(_check((path, datasets[1])), "unclosed.csv", "line 2", "unexpected end of data")
 
 
 @pytest.mark.parametrize(

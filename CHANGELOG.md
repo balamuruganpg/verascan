@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
+### Fixed
+
+- Fuzzy and n-gram matching keep optional word boundaries next to edits in
+  mixed-separator passages. Exact, fuzzy and n-gram matching fold accented
+  mapped lookalikes to their Latin counterparts.
+- N-gram matching and report diffs preserve trailing numeric signs and decimal
+  points inside inverted Spanish punctuation.
+- Semantic passage matching recognizes two-word trailing comments with an
+  attached `#`. Bracketed passages use the model-token and lexical-word
+  minimums.
+- Cleaned, flagged and split DataFrames preserve nullable integer metadata.
+  CSV reloads accept long fields written by VeraScan.
+- HTML and PDF word diffs keep shared words unmarked when edit paths tie.
+  PDF diffs name undrawable whitespace at text edges and on either side of
+  an aligned passage. HTML benchmark filters distinguish labels that display
+  the same omission marker.
+- The CLI requires a `.json` extension for `--output-json` and validates it
+  before scanning or writing reports.
+
 ## [0.6.9] - 2026-12-13
 
 ### Fixed

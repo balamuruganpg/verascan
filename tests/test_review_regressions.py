@@ -375,7 +375,7 @@ def test_ngram_report_labels_retained_overlap_and_scopes_threshold(tmp_path: Pat
     assert "any retained overlap" in html_path.read_text(encoding="utf-8")
 
 
-def test_html_escapes_benchmark_text_and_attributes(tmp_path: Path) -> None:
+def test_html_escapes_benchmark_text_and_uses_filter_keys(tmp_path: Path) -> None:
     name = """R&D <Round "1"> ('pilot')"""
     report = AuditReport(
         train_size=1,
@@ -389,7 +389,9 @@ def test_html_escapes_benchmark_text_and_attributes(tmp_path: Path) -> None:
     rendered = output.read_text(encoding="utf-8")
     assert name not in rendered
     attributes = re.findall(r"data-benchmark='([^']*)'", rendered)
-    assert [unescape(value) for value in attributes].count(name) == 2
+    assert attributes == ["0", "0"]
+    badges = re.findall(r"<span class='badge badge-benchmark'>(.*?)</span>", rendered)
+    assert name in [unescape(badge) for badge in badges]
     assert "onclick='filterBenchmark(this)'" in rendered
 
 

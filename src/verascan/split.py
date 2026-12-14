@@ -10,7 +10,7 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pandas as pd
 
@@ -82,16 +82,6 @@ class SplitResult:
         ]
         text = "\n".join(lines)
         return text
-
-
-def _slice_payload(payload: LoadedEval, indices: list[int]) -> list[str] | pd.DataFrame:
-    """Slice original payload into list[str] or pd.DataFrame maintaining format."""
-    if payload.records is not None:
-        frame = pd.DataFrame(payload.records, columns=payload.columns)
-        if not indices:
-            return cast("pd.DataFrame", frame.iloc[0:0].copy())
-        return cast("pd.DataFrame", frame.iloc[indices].reset_index(drop=True))
-    return [payload.texts[i] for i in indices]
 
 
 def split(
@@ -277,8 +267,8 @@ def _split_loaded(
         ngram_max_count,
         threshold,
     )
-    train_data = _slice_payload(payload, train_indices)
-    eval_data = _slice_payload(payload, eval_indices)
+    train_data = payload.take(train_indices)
+    eval_data = payload.take(eval_indices)
 
     exports = [(output_train, train_indices), (output_eval, eval_indices)]
     for output, _ in exports:

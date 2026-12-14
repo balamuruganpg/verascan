@@ -438,7 +438,7 @@ def test_moved_repeated_word_is_not_struck_when_counts_match() -> None:
     assert "<ins>CHANGED</ins>" in replaced
 
 
-def test_tab_between_words_is_unchanged_in_html_and_pdf(tmp_path: Path) -> None:
+def test_tab_between_words_keeps_the_words_unchanged(tmp_path: Path) -> None:
     train = "alpha alpha beta alpha alpha"
     evaluation = "alpha alpha beta\t alpha alpha"
     html = _word_diff_html(train, evaluation)
@@ -448,8 +448,7 @@ def test_tab_between_words_is_unchanged_in_html_and_pdf(tmp_path: Path) -> None:
     assert html == train
     assert "<strike>" not in pdf
     assert "#166534" not in pdf
-    assert "beta" in pdf
-    assert "U+0009" not in pdf
+    assert pdf == "alpha alpha beta [U+0009 omitted] alpha alpha"
 
     named = _diff("tab\there", "tab\there")
     assert "U+0009" in named
@@ -460,8 +459,7 @@ def test_tab_between_words_is_unchanged_in_html_and_pdf(tmp_path: Path) -> None:
     pdf_path = tmp_path / "tab.pdf"
     report.to_pdf(str(pdf_path))
     extracted = _pdf_text(pdf_path)
-    assert "beta[U+0009" not in extracted
-    assert "alpha alpha beta alpha alpha" in extracted
+    assert "alpha alpha beta [U+0009 omitted] alpha alpha" in extracted
 
 
 def test_default_scan_catches_zero_width_characters_and_cyrillic_homoglyphs() -> None:

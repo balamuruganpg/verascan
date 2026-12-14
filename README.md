@@ -245,9 +245,18 @@ report.to_cleaned("eval-cleaned.jsonl")
 report.to_contaminated("eval-flagged.jsonl")
 ```
 
+Cleaned, flagged and split DataFrames retain exact integers beside nulls in
+nullable integer columns. CSV exports can be reloaded with long text fields
+intact.
+
 The legacy self-contained HTML export remains available through
 `report.to_html("report.html")`. PDF and the JSON dashboard are the primary
 reporting workflows.
+
+HTML and PDF diffs keep shared words unmarked when equally short edit paths
+exist. PDF diffs name undrawable whitespace such as tabs, including at text
+edges and in evaluation text. HTML benchmark filters distinguish original
+labels even when omission markers make them look identical.
 
 Bundled DejaVu fonts cover Latin, Greek and Cyrillic. Review scripts requiring
 additional fonts or shaping in the dashboard or original JSON.
@@ -265,12 +274,18 @@ verascan audit --train imdb --benchmarks mmlu,gsm8k --output report.pdf --output
 verascan check --train train.jsonl --eval eval.jsonl --fail-above 0.01
 ```
 
+`--output-json` requires a `.json` path and can accompany a PDF or HTML report.
+
 | Method | Detects | Optional dependency |
 | --- | --- | --- |
-| `exact` | Normalized verbatim duplicates. Invisible marks, unusual spaces, and mapped lookalike letters fold, including when the same mark appears between words and inside a word. | Core installation. |
-| `ngram` | Shared word passages, with 13-word grams by default. Mixed separators are resolved on either side of a pair. Grams that appear in too many training rows are dropped. The score is the fraction of evaluation windows that share a retained gram, and an incomplete overlap stays below 1. | Core installation. |
+| `exact` | Normalized verbatim duplicates. Invisible marks, unusual spaces, and mapped lookalike letters fold, including when the same mark appears between words and inside a word. Mapped lookalikes also fold when accented. | Core installation. |
+| `ngram` | Shared word passages, with 13-word grams by default. Mixed separators are resolved on either side of a pair, including next to changed words. Grams that appear in too many training rows are dropped. The score is the fraction of evaluation windows that share a retained gram, and an incomplete overlap stays below 1. | Core installation. |
 | `fuzzy` | Near-duplicates using MinHash Jaccard estimates, including texts with mixed separators and substantive edits. | Core installation. |
 | `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. A verbatim passage of at least six model tokens and two lexical words inside a longer document scores 0.9999. One inserted, substituted, or swapped word, an interior deletion, and a passage split into pieces of at least two words stay at or above the threshold up to that cap. The same cap applies to exchanged blocks and passages with brackets, a short trailing comment, or a changed underscore separator. A score of 1.0 means the passages agree. | `semantic` extra. |
+
+N-grams and report diffs retain meaningful numeric punctuation inside wrappers
+such as `¡25-!` and `¿25.?`. Semantic matching accepts trailing comments of up
+to two words in forms such as `#note here` and `# note here`.
 
 For offline benchmark examples, `verascan audit --synthetic` uses small synthetic
 stand-ins. It does not measure contamination against the actual public benchmarks.
@@ -338,7 +353,7 @@ audit_report.by_benchmark()  # Matching pairs grouped by benchmark.
 ```
 
 Each `MatchRecord` has `eval_index`, `train_index`, `eval_text`, `train_text`,
-`score` and `method`. In 0.6.9, both fuzzy and semantic matches also carry
+`score` and `method`. Both fuzzy and semantic matches also carry
 `raw_score`, the unrounded value used by `report.flagged(min_score=...)` and
 the dashboard minimum-similarity filter. HTML, PDF, and dashboard labels show
 that value with enough digits to recover the cutoff. Reports without
@@ -351,9 +366,9 @@ with benchmarks.
   score `1.0`; fuzzy matching uses Jaccard similarity; semantic matching uses
   cosine similarity. Identical semantic inputs meet a cutoff of `1.0`.
   A verbatim passage inside a longer document scores `0.9999` when it meets the
-  six-token and two-lexical-word minimum. A five-token verbatim span uses the
-  embedding score. Split-passage pieces each need two lexical words that emit
-  model tokens.
+  six-token and two-lexical-word minimum. Each qualifying lexical word emits
+  model tokens, including in bracketed passages and split-passage pieces.
+  A five-token verbatim span uses the embedding score.
 - **A clean report has a scope.** It applies to the supplied examples, methods,
   model and threshold. It does not prove that a larger corpus has no leakage.
 - **Short text changes detection behavior.** Word n-gram matching needs at least

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import html
+from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timezone
+from itertools import zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -81,20 +84,42 @@ def _show_slice(text: str) -> str:
     return " ".join(parts)
 
 
-def _render_span(text: str, spans: list[tuple[int, int]], start: int, end: int) -> str:
-    if start >= end:
-        return ""
-    parts = []
-    cursor = spans[start][0]
-    for first, last in spans[start:end]:
-        # The aligner has chosen a boundary here. Only undrawable characters
-        # from that gap need to be named alongside the original words.
-        for char in text[cursor:first]:
-            shown = _show_text(char)
-            if shown != char:
-                parts.append(shown)
-        parts.append(_show_slice(text[first:last]))
-        cursor = last
+_DiffWord = tuple[list[str], str]
+
+
+def _gap_omissions(gap: str) -> list[str]:
+    return [shown for char in gap if char not in " \n" and (shown := _show_text(char)) != char]
+
+
+def _diff_words(text: str, spans: list[tuple[int, int]]) -> tuple[list[_DiffWord], list[str]]:
+    words = []
+    previous = 0
+    for first, last in spans:
+        words.append((_gap_omissions(text[previous:first]), _show_slice(text[first:last])))
+        previous = last
+    return words, _gap_omissions(text[previous:])
+
+
+def _shared_omissions(left: list[str], right: list[str]) -> list[str]:
+    """Keep omission notes from both sides of a gap without repeating shared notes."""
+    if not left or not right:
+        return left or right
+    remaining = Counter(left)
+    notes = list(left)
+    for note in right:
+        if remaining[note]:
+            remaining[note] -= 1
+        else:
+            notes.append(note)
+    return notes
+
+
+def _render_words(words: Sequence[_DiffWord], other: Sequence[_DiffWord] = ()) -> str:
+    parts: list[str] = []
+    for (gap, word), (other_gap, _) in zip_longest(words, other, fillvalue=([], "")):
+        parts.extend(_shared_omissions(gap, other_gap))
+        if word:
+            parts.append(word)
     return _safe(" ".join(parts))
 
 
@@ -105,25 +130,23 @@ def _diff(train: str, eval_text: str) -> str:
     # between words is not a change. Undrawable whitespace is named from the
     # original span after that alignment, which keeps the note in one piece.
     train_spans, eval_spans, opcodes = _word_diff_opcodes(train, eval_text)
-    if not train_spans and not eval_spans:
-        visible = dict.fromkeys(_show_slice(text) for text in (train, eval_text))
-        return _safe(" ".join(part for part in visible if part)) or "(empty text)"
+    train_words, train_tail = _diff_words(train, train_spans)
+    eval_words, eval_tail = _diff_words(eval_text, eval_spans)
     parts: list[str] = []
     for tag, i, j, k, end in opcodes:
+        left, right = train_words[i:j], eval_words[k:end]
         if tag == "equal":
-            parts.append(_render_span(train, train_spans, i, j))
+            parts.append(_render_words(left, right))
         if tag == "equal_eval":
-            parts.append(_render_span(eval_text, eval_spans, k, end))
+            parts.append(_render_words(right, left))
         if tag in {"delete", "replace"}:
             parts.append(
                 '<font color="#9f1239" backColor="#ffe4e6">'
-                f"<strike>{_render_span(train, train_spans, i, j)}</strike></font>"
+                f"<strike>{_render_words(left)}</strike></font>"
             )
         if tag in {"insert", "replace"}:
-            parts.append(
-                '<font color="#166534" backColor="#dcfce7">'
-                f"{_render_span(eval_text, eval_spans, k, end)}</font>"
-            )
+            parts.append(f'<font color="#166534" backColor="#dcfce7">{_render_words(right)}</font>')
+    parts.extend(_shared_omissions(train_tail, eval_tail))
     return " ".join(part for part in parts if part) or "(empty text)"
 
 
