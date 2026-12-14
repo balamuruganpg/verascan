@@ -642,10 +642,14 @@ def _require_finite_json_decimal(value: Decimal) -> None:
 
 
 def _json_export_value(value: Any) -> Any:
-    """Keep finite floats at full precision and preserve tabular missing values."""
+    """Keep finite floats at full precision and preserve tabular missing values.
+
+    A finite Decimal is stored as ``float(value)``. Returning the Decimal would
+    send it through ``Series.to_json``, which keeps only 10 digits.
+    """
     if isinstance(value, Decimal):
         _require_finite_json_decimal(value)
-        return value
+        return float(value)
     if isinstance(value, (float, np.floating)):
         return float(value) if math.isfinite(value) else None
     if isinstance(value, dict):

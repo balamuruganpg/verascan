@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-14
+
+### Fixed
+
+- Finite Decimal metadata is written as a full-precision JSON number on
+  cleaned, flagged, and split JSON and JSONL exports. The number is
+  `float(Decimal)`, the same precision already used for a Python float.
+  A Decimal that is not a finite JSON number still raises ValueError before
+  any destination is opened. CSV still writes the original decimal text.
+
 ## [0.7.3] - 2026-12-14
 
 ### Fixed

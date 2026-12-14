@@ -258,8 +258,10 @@ fields intact.
 
 A dataset value nested too deeply raises `ValueError` (`Dataset value is nested
 too deeply.`) before a cleaned, flagged, or split export opens any destination.
-A `Decimal` that is not a finite JSON number does the same. Non-finite Python
-and NumPy floats are still written as JSON null.
+A `Decimal` that is not a finite JSON number does the same. A finite `Decimal`
+is written as the JSON number `float(value)`, with the same full precision as
+a Python float of those digits. CSV still writes the original decimal text.
+Non-finite Python and NumPy floats are still written as JSON null.
 
 The legacy self-contained HTML export remains available through
 `report.to_html("report.html")`. PDF and the JSON dashboard are the primary
