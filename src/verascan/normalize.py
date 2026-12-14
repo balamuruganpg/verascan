@@ -69,10 +69,9 @@ _CONFUSABLES = str.maketrans(
         "\u1d0f": "o",  # ᴏ
     }
 )
-_BEFORE_CASE = str.maketrans({"İ": "I", "Ν": "N", "‘": "'", "’": "'", "‐": "-", "‑": "-", "–": "-"})
+_BEFORE_CASE = str.maketrans({"Ν": "N", "‘": "'", "’": "'", "‐": "-", "‑": "-", "–": "-"})
 _IDENTIFIER_SEPARATOR = re.compile(r"(?<=[^\W_])_(?=[^\W_])")
 _SOFT_IDENTIFIER_SEPARATOR = re.compile(r"(?<=[^\W_])(\u200b*)_(?=\u200b*[^\W_])")
-_DOTTED_I_THROUGH_SOFT = re.compile(r"I\u200b+\u0307")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 # ASCII whitespace stays a real word boundary. Every other space can also
@@ -121,6 +120,25 @@ def _is_soft(char: str) -> bool:
     return char.isspace() and char not in _HARD_SPACE
 
 
+def _fold_dotted_i(text: str) -> str:
+    """Fold capital dotted I even when a soft gap interrupts its accents."""
+    if "İ" not in text and "\u0307" not in text:
+        return text
+    chars: list[str] = []
+    capital_i = False
+    for char in unicodedata.normalize("NFD", text):
+        if capital_i and char == "\u0307":
+            while chars[-1] == "\u200b":
+                chars.pop()
+            capital_i = False
+            continue
+        # Another mark of the same combining class blocks composition with I.
+        if char != "\u200b" and unicodedata.combining(char) in {0, 230}:
+            capital_i = char == "I"
+        chars.append(char)
+    return unicodedata.normalize("NFC", "".join(chars))
+
+
 def _fold(text: str) -> str:
     """Lowercase, compatibility-normalize, and map confusable letters.
 
@@ -142,7 +160,7 @@ def _fold(text: str) -> str:
         else:
             chars.append(char)
     folded = unicodedata.normalize("NFKC", "".join(chars))
-    folded = _DOTTED_I_THROUGH_SOFT.sub("İ", folded)
+    folded = _fold_dotted_i(folded)
     # Map the base letter even when a canonical accent has composed with it.
     decomposed = unicodedata.normalize("NFD", folded.translate(_BEFORE_CASE).lower())
     return unicodedata.normalize("NFC", decomposed.translate(_CONFUSABLES).casefold())
@@ -294,9 +312,12 @@ def _common_prefix_length(left: str, right: str) -> int:
     return min(len(left), len(right))
 
 
-def _aligned_gaps(
-    left: FoldLayout, right: FoldLayout
-) -> tuple[list[tuple[bool, bool]], list[tuple[bool, bool]]]:
+class _AlignedGaps(NamedTuple):
+    gaps: list[tuple[bool, bool]]
+    shared: set[int]
+
+
+def _aligned_gaps(left: FoldLayout, right: FoldLayout) -> tuple[_AlignedGaps, _AlignedGaps]:
     if left > right:
         b_choices, a_choices = _aligned_gaps(right, left)
         return a_choices, b_choices
@@ -304,6 +325,8 @@ def _aligned_gaps(
     b, b_gaps = right
     a_choices = list(a_gaps)
     b_choices = list(b_gaps)
+    a_shared: set[int] = set()
+    b_shared: set[int] = set()
 
     # Match the shared ends directly. SequenceMatcher's repetition heuristic
     # can miss an entire common suffix after an edit to a repetitive row.
@@ -324,6 +347,9 @@ def _aligned_gaps(
         for offset in range(size + 1):
             ah, aso = a_gaps[i + offset]
             bh, bso = b_gaps[j + offset]
+            if aso and bso and not (ah or bh):
+                a_shared.add(i + offset)
+                b_shared.add(j + offset)
             # Only elide a separator based on matching characters on both
             # sides of it. At an edit boundary the neighboring words may
             # differ, so keep the optional break available there.
@@ -332,25 +358,34 @@ def _aligned_gaps(
                 a_choices[i + offset] = (bh, False)
             if bso and not bh and (ah or (inside and not aso and not b_choices[j + offset][0])):
                 b_choices[j + offset] = (ah, False)
-    return a_choices, b_choices
+    return _AlignedGaps(a_choices, a_shared), _AlignedGaps(b_choices, b_shared)
 
 
 def aligned_readings(left: FoldLayout, right: FoldLayout) -> list[tuple[str, str]]:
     """Resolve soft separators in shared spans, leaving text edits in place."""
     a_choices, b_choices = _aligned_gaps(left, right)
 
-    def render(chars: str, gaps: list[tuple[bool, bool]], spaces: bool) -> str:
+    def render(chars: str, aligned: _AlignedGaps, spaces: bool, shared: bool) -> str:
         return _collapse(
             "".join(
-                (" " if hard or (spaces and soft) else "") + char
-                for char, (hard, soft) in zip(chars, gaps)
+                (" " if hard or (soft and (spaces or (shared and i in aligned.shared))) else "")
+                + char
+                for i, (char, (hard, soft)) in enumerate(zip(chars, aligned.gaps))
             )
         )
 
+    # Paired soft gaps can delimit shared words even when an unpaired gap
+    # inside a changed word needs to disappear.
+    readings = [(False, False), (True, False)]
+    if a_choices.shared:
+        readings.append((False, True))
     return list(
         dict.fromkeys(
-            (render(left.skeleton, a_choices, spaces), render(right.skeleton, b_choices, spaces))
-            for spaces in (False, True)
+            (
+                render(left.skeleton, a_choices, spaces, shared),
+                render(right.skeleton, b_choices, spaces, shared),
+            )
+            for spaces, shared in readings
         )
     )
 
@@ -382,7 +417,7 @@ def _source_layout(text: str) -> tuple[FoldLayout, list[tuple[int, int, int]]]:
 
 
 def aligned_word_spans(
-    left: str, right: str
+    left: str, right: str, *, has_edits: bool
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]] | None:
     """Resolve optional separators for the diff and return original text spans."""
     if not any(_is_soft(char) for text in (left, right) if not text.isascii() for char in text):
@@ -392,14 +427,17 @@ def aligned_word_spans(
     left_gaps, right_gaps = _aligned_gaps(left_layout, right_layout)
 
     def spans(
-        text: str, fragments: list[tuple[int, int, int]], gaps: list[tuple[bool, bool]]
+        text: str, fragments: list[tuple[int, int, int]], aligned: _AlignedGaps
     ) -> list[tuple[int, int]]:
         words: list[tuple[int, int]] = []
         for gap, start, end in fragments:
-            hard, soft = gaps[gap]
+            hard, soft = aligned.gaps[gap]
             if words and not hard:
                 previous_start, previous_end = words[-1]
-                if not soft or not any(char.isspace() for char in text[previous_end:start]):
+                optional_boundary = has_edits and soft and (
+                    gap in aligned.shared or any(char.isspace() for char in text[previous_end:start])
+                )
+                if not optional_boundary:
                     words[-1] = (previous_start, end)
                     continue
             words.append((start, end))
@@ -410,8 +448,15 @@ def aligned_word_spans(
 
 def numeric_token(word: str) -> str | None:
     """Return a number-like token with its signs, decimal points and percent."""
+    # A period beyond a closing quote or bracket is outside the number.
+    word = word.rstrip(_NUMBER_TRAILING_PUNCT)
+    before_period = word.rstrip(".")
+    if before_period and len(before_period) < len(word) and (
+        before_period[-1] in "\"')]}" or unicodedata.category(before_period[-1]) in {"Pe", "Pf"}
+    ):
+        word = before_period.rstrip(_NUMBER_TRAILING_PUNCT)
     if word.isascii():
-        number = word.lstrip(_NUMBER_LEADING_PUNCT).rstrip(_NUMBER_TRAILING_PUNCT)
+        number = word.lstrip(_NUMBER_LEADING_PUNCT)
     else:
         start, end = 0, len(word)
         while start < end and (

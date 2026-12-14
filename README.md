@@ -245,18 +245,20 @@ report.to_cleaned("eval-cleaned.jsonl")
 report.to_contaminated("eval-flagged.jsonl")
 ```
 
-Cleaned, flagged and split DataFrames retain exact integers beside nulls in
-nullable integer columns. CSV exports can be reloaded with long text fields
-intact.
+Cleaned, flagged and split DataFrames preserve repeated metadata column labels
+and retain exact integers beside nulls. The text column must identify a single
+column. JSON and JSONL dataset exports require unique column labels. CSV exports
+with unique headers can be reloaded with long text fields intact.
 
 The legacy self-contained HTML export remains available through
 `report.to_html("report.html")`. PDF and the JSON dashboard are the primary
 reporting workflows.
 
-HTML and PDF diffs keep shared words unmarked when equally short edit paths
-exist. PDF diffs name undrawable whitespace such as tabs, including at text
-edges and in evaluation text. HTML benchmark filters distinguish original
-labels even when omission markers make them look identical.
+HTML and PDF diffs keep shared words unmarked across optional separators and
+when equally short edit paths exist. PDF diffs place an omission marker for an
+undrawable tab in its aligned gap, including at text edges and when the tab
+appears on either side. HTML benchmark filters distinguish original labels
+even when omission markers make them look identical.
 
 Bundled DejaVu fonts cover Latin, Greek and Cyrillic. Review scripts requiring
 additional fonts or shaping in the dashboard or original JSON.
@@ -274,7 +276,8 @@ verascan audit --train imdb --benchmarks mmlu,gsm8k --output report.pdf --output
 verascan check --train train.jsonl --eval eval.jsonl --fail-above 0.01
 ```
 
-`--output-json` requires a `.json` path and can accompany a PDF or HTML report.
+`--output-json` accepts a `.json` path alongside a PDF or HTML report. The CLI
+rejects an empty argument or a path with a different suffix before scanning.
 
 | Method | Detects | Optional dependency |
 | --- | --- | --- |
@@ -283,9 +286,12 @@ verascan check --train train.jsonl --eval eval.jsonl --fail-above 0.01
 | `fuzzy` | Near-duplicates using MinHash Jaccard estimates, including texts with mixed separators and substantive edits. | Core installation. |
 | `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. A verbatim passage of at least six model tokens and two lexical words inside a longer document scores 0.9999. One inserted, substituted, or swapped word, an interior deletion, and a passage split into pieces of at least two words stay at or above the threshold up to that cap. The same cap applies to exchanged blocks and passages with brackets, a short trailing comment, or a changed underscore separator. A score of 1.0 means the passages agree. | `semantic` extra. |
 
-N-grams and report diffs retain meaningful numeric punctuation inside wrappers
-such as `¡25-!` and `¿25.?`. Semantic matching accepts trailing comments of up
-to two words in forms such as `#note here` and `# note here`.
+Exact, fuzzy and n-gram matching fold canonically equivalent dotted I even
+when optional separators interrupt a sequence of combining marks. N-grams
+and report diffs retain meaningful numeric punctuation inside wrappers such
+as `¡25-!` and `¿25.?`. They treat `«25-».` and `«25-»` as the same numeric
+token. Semantic matching accepts trailing comments of up to two words in
+forms such as `#note here` and `# note here`.
 
 For offline benchmark examples, `verascan audit --synthetic` uses small synthetic
 stand-ins. It does not measure contamination against the actual public benchmarks.
@@ -366,8 +372,9 @@ with benchmarks.
   score `1.0`; fuzzy matching uses Jaccard similarity; semantic matching uses
   cosine similarity. Identical semantic inputs meet a cutoff of `1.0`.
   A verbatim passage inside a longer document scores `0.9999` when it meets the
-  six-token and two-lexical-word minimum. Each qualifying lexical word emits
-  model tokens, including in bracketed passages and split-passage pieces.
+  six-token and two-lexical-word minimum. A word qualifies only if its letters
+  or digits emit model tokens. This rule also applies to bracketed passages
+  and split-passage pieces.
   A five-token verbatim span uses the embedding score.
 - **A clean report has a scope.** It applies to the supplied examples, methods,
   model and threshold. It does not prove that a larger corpus has no leakage.

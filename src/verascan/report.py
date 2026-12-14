@@ -227,16 +227,18 @@ def _word_diff_opcodes(
     See :func:`_align_words`. A repeated word that still appears on both
     sides stays unmarked; only the tokens that actually changed are struck.
     A pair the fold already treats as the same text, including a homoglyph
-    or a format character that changes how ``str.split`` cuts the line, is
-    one unmarked span.
+    or a format character that changes how ``str.split`` cuts the line,
+    stays unmarked after its word boundaries are aligned.
     """
-    train_spans = [match.span() for match in re.finditer(r"\S+", train)]
-    eval_spans = [match.span() for match in re.finditer(r"\S+", eval_text)]
-    if format_compatible(train, eval_text):
+    compatible = format_compatible(train, eval_text)
+    if resolved := aligned_word_spans(train, eval_text, has_edits=not compatible):
+        train_spans, eval_spans = resolved
+    else:
+        train_spans = [match.span() for match in re.finditer(r"\S+", train)]
+        eval_spans = [match.span() for match in re.finditer(r"\S+", eval_text)]
+    if compatible:
         equal = [("equal", 0, len(train_spans), 0, len(eval_spans))]
         return train_spans, eval_spans, equal if train_spans or eval_spans else []
-    if resolved := aligned_word_spans(train, eval_text):
-        train_spans, eval_spans = resolved
     train_words = [train[start:end] for start, end in train_spans]
     eval_words = [eval_text[start:end] for start, end in eval_spans]
     return train_spans, eval_spans, _align_words(train_words, eval_words)
@@ -377,6 +379,7 @@ class ContaminationReport:
     eval_records: list[dict[str, Any]] | None = field(default=None, repr=False)
     eval_columns: list[str] | None = field(default=None, repr=False)
     eval_column: str = "text"
+    _eval_frame: pd.DataFrame | None = field(default=None, init=False, repr=False, compare=False)
 
     # ---- query helpers -------------------------------------------------- #
 
@@ -557,23 +560,30 @@ class ContaminationReport:
         return {m.eval_index for m in self.matches}
 
     def _eval_row_count(self) -> int:
+        if self._eval_frame is not None:
+            return len(self._eval_frame)
         if self.eval_records is not None:
             return len(self.eval_records)
         if self.eval_texts:
             return len(self.eval_texts)
         return self.eval_size
 
-    def _require_eval_source(self) -> None:
-        if self.eval_records is None and not self.eval_texts and self.eval_size > 0:
+    def _eval_payload(self) -> LoadedEval:
+        if (
+            self.eval_records is None
+            and self._eval_frame is None
+            and not self.eval_texts
+            and self.eval_size > 0
+        ):
             raise ValueError(
                 "Cannot export eval examples because the original evaluation "
                 "set was not retained. Run verascan.check() so the report "
                 "keeps eval data, or set `eval_texts` / `eval_records`."
             )
+        return LoadedEval(self.eval_texts, self.eval_records, self.eval_columns, self._eval_frame)
 
     def _slice_eval(self, indices: list[int]) -> list[str] | pd.DataFrame:
-        self._require_eval_source()
-        return LoadedEval(self.eval_texts, self.eval_records, self.eval_columns).take(indices)
+        return self._eval_payload().take(indices)
 
     def cleaned_eval(self) -> list[str] | pd.DataFrame:
         """Return evaluation examples that were **not** flagged as contaminated.
@@ -618,9 +628,7 @@ class ContaminationReport:
         self._write_eval_export(self._eval_indices(contaminated=True), path)
 
     def _write_eval_export(self, indices: list[int], path: str) -> None:
-        self._require_eval_source()
-        payload = LoadedEval(self.eval_texts, self.eval_records, self.eval_columns)
-        write_dataset_rows(payload, indices, path, column=self.eval_column)
+        write_dataset_rows(self._eval_payload(), indices, path, column=self.eval_column)
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-14
+
+### Fixed
+
+- Fuzzy and n-gram matching can keep shared optional word boundaries while
+  removing an in-word separator next to an edit.
+- Exact, fuzzy and n-gram matching fold capital dotted I consistently when
+  an optional separator interrupts a sequence of combining marks.
+- N-grams and report diffs ignore sentence periods outside numeric quotes
+  while preserving signs and decimal points inside.
+- With slow semantic tokenizers, a word qualifies for the two-word passage
+  minimum only if its lexical characters emit tokens.
+- Cleaned, flagged and split DataFrames preserve values by column position
+  when metadata labels repeat.
+- HTML and PDF diffs keep shared words unmarked around edits separated by
+  optional boundaries. PDF tab markers stay in their aligned gap and
+  overlapping markers from both inputs appear once per tab.
+- An empty `--output-json` argument fails suffix validation before a scan
+  runs or a report is written.
+
 ## [0.7.0] - 2026-12-14
 
 ### Fixed

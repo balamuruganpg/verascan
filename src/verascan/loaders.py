@@ -45,9 +45,12 @@ class LoadedEval(NamedTuple):
     texts: list[str]
     records: list[dict[str, Any]] | None = None
     columns: list[str] | None = None
+    frame: pd.DataFrame | None = None
 
     def take(self, indices: list[int]) -> list[str] | pd.DataFrame:
         """Return original rows in order, preserving nullable integer values."""
+        if self.frame is not None:
+            return cast("pd.DataFrame", self.frame.iloc[indices].reset_index(drop=True))
         if self.records is None:
             return [self.texts[i] for i in indices]
 
@@ -250,9 +253,12 @@ def _load_dataframe(df: pd.DataFrame, column: str) -> list[str]:
         raise KeyError(
             f"Column '{column}' not found in DataFrame. Available columns: {list(df.columns)}"
         )
+    values = df[column]
+    if isinstance(values, pd.DataFrame):
+        raise ValueError(f"Text column '{column}' must identify a single DataFrame column.")
     return [
         _text_value(value, column, f"at row {index} of the DataFrame")
-        for index, value in enumerate(df[column], 1)
+        for index, value in enumerate(values, 1)
     ]
 
 
@@ -344,6 +350,9 @@ def load_eval_payload(
     # --- pandas DataFrame -------------------------------------------------
     if isinstance(source, pd.DataFrame):
         texts = _load_dataframe(source, column)
+        if not source.columns.is_unique:
+            # Record dictionaries would collapse repeated metadata labels.
+            return LoadedEval(texts=texts, columns=list(source.columns), frame=source.copy())
         return LoadedEval(
             texts=texts,
             records=cast(list[dict[str, Any]], source.to_dict(orient="records")),
@@ -510,6 +519,9 @@ def write_dataset_rows(
 ) -> None:
     """Export selected original rows without inferring column types."""
     texts = [payload.texts[i] for i in indices] if payload.texts else []
+    if payload.frame is not None:
+        write_dataset(payload.frame.iloc[indices], path, column=column, texts=texts)
+        return
     if payload.records is None:
         write_dataset(texts, path, column=column)
         return

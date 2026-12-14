@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from functools import lru_cache
@@ -398,6 +399,10 @@ def _tokenizer_words(tokenizer: Any, text: str, unknown: set[Any]) -> list[_Pass
     return words
 
 
+def _is_lexical_character(char: str) -> bool:
+    return char.isalnum() or unicodedata.category(char).startswith("M")
+
+
 def _passage_word_reader(tokenizer: Any, unknown: set[Any]) -> Callable[[str], list[_PassageWord]]:
     @lru_cache(maxsize=8192)
     def encode_word(word: str) -> _PassageWord:
@@ -405,6 +410,16 @@ def _passage_word_reader(tokenizer: Any, unknown: set[Any]) -> Callable[[str], l
         lexical = any(char.isalnum() for char in word)
         if ids is None:
             return (word.lower(),), lexical
+        if ids and lexical and not all(map(_is_lexical_character, word)):
+            # Slow tokenizers lack offsets. Probe the lexical parts alone so
+            # an emitted punctuation token cannot qualify an ignored word.
+            lexical = False
+            for is_lexical, chars in groupby(word, _is_lexical_character):
+                if is_lexical:
+                    part = "".join(chars)
+                    if any(char.isalnum() for char in part) and _token_ids(tokenizer, part):
+                        lexical = True
+                        break
         return tuple((token, word) if token in unknown else token for token in ids), lexical
 
     @lru_cache(maxsize=256)

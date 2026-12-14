@@ -190,7 +190,7 @@ def check(
     # Sort matches by eval_index, then by score descending.
     all_matches.sort(key=lambda item: (item.eval_index, -item.score))
 
-    return ContaminationReport(
+    report = ContaminationReport(
         train_size=len(train_texts),
         eval_size=len(eval_texts),
         matches=all_matches,
@@ -201,3 +201,5 @@ def check(
         eval_columns=eval_payload.columns,
         eval_column=text_column,
     )
+    report._eval_frame = eval_payload.frame
+    return report

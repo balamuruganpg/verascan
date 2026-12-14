@@ -112,7 +112,7 @@ def _require_report_suffix(path: str) -> None:
 
 
 def _require_json_sidecar_suffix(path: str | None) -> None:
-    if path and Path(path).suffix.lower() != ".json":
+    if path is not None and Path(path).suffix.lower() != ".json":
         raise ValueError("--output-json must end in .json.")
 
 
