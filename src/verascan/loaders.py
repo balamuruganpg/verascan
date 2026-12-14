@@ -22,6 +22,7 @@ from collections import Counter
 from collections.abc import Generator, Iterable, Iterator
 from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from threading import Lock
 from typing import Any, NamedTuple, cast
@@ -620,8 +621,19 @@ def _require_unique_json_columns(columns: Any, path: str) -> None:
 
 
 def _json_tabular_default(value: Any) -> Any:
+    if isinstance(value, Fraction):
+        return _json_exact_fraction(value)
+    if isinstance(value, (bytes, bytearray)):
+        return value.decode("utf-8")
+    if isinstance(value, np.unsignedinteger):
+        return int(value)
     # Preserve pandas' representations for timestamps and other non-JSON types.
-    return json.loads(pd.Series([value], dtype=object).to_json(orient="values"))[0]
+    try:
+        return json.loads(pd.Series([value], dtype=object).to_json(orient="values"))[0]
+    except (OverflowError, TypeError) as exc:
+        raise ValueError(
+            f"Dataset value of type {type(value).__name__} cannot be exported as JSON."
+        ) from exc
 
 
 def _require_finite_json_decimal(value: Decimal) -> None:
@@ -641,17 +653,37 @@ def _require_finite_json_decimal(value: Decimal) -> None:
         raise ValueError(message)
 
 
+def _json_float(value: float | np.floating[Any]) -> float | None:
+    """Preserve missing floats and reject lossy conversions from wider NumPy types."""
+    if isinstance(value, np.floating):
+        if not np.isfinite(value):
+            return None
+        converted = float(value)
+        if value != converted:
+            raise ValueError(f"{value!s} is not an exact JSON number.")
+        return converted
+    return float(value) if math.isfinite(value) else None
+
+
+def _json_exact_fraction(value: Fraction) -> float:
+    """Write a fraction when the JSON number round-trips through float exactly."""
+    try:
+        as_float = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError("Fraction is not an exact JSON number.") from exc
+    if not math.isfinite(as_float) or Fraction(as_float) != value:
+        raise ValueError("Fraction is not an exact JSON number.")
+    return as_float
+
+
 def _json_export_value(value: Any) -> Any:
     """Keep finite floats at full precision and preserve tabular missing values.
 
-    A finite Decimal is stored as ``float(value)``. Returning the Decimal would
-    send it through ``Series.to_json``, which keeps only 10 digits.
+    Converting finite Decimals to float and walking the containers here avoids
+    the rounding that pandas' JSON writer applies to their contents.
     """
-    if isinstance(value, Decimal):
-        _require_finite_json_decimal(value)
-        return float(value)
-    if isinstance(value, (float, np.floating)):
-        return float(value) if math.isfinite(value) else None
+    if isinstance(value, (list, tuple)):
+        return [_json_export_value(item) for item in value]
     if isinstance(value, dict):
         rendered: dict[str, Any] = {}
         for key, item in value.items():
@@ -660,10 +692,18 @@ def _json_export_value(value: Any) -> Any:
                 raise ValueError("JSON object keys must be unique for record exports.")
             rendered[label] = _json_export_value(item)
         return rendered
-    if isinstance(value, np.ndarray) and value.dtype.kind in "fo":
+    if isinstance(value, np.ndarray) and value.dtype.kind in "bcfiuO":
+        # Numeric and object arrays convert to nested lists, or a scalar at 0-d.
         return _json_export_value(value.tolist())
-    if isinstance(value, (list, tuple)):
-        return [_json_export_value(item) for item in value]
+    if isinstance(value, pd.Series):
+        return _json_export_value(value.tolist())
+    if isinstance(value, Decimal):
+        _require_finite_json_decimal(value)
+        return float(value)
+    if isinstance(value, (float, np.floating)):
+        return _json_float(value)
+    if isinstance(value, (complex, np.complexfloating)):
+        return {"imag": _json_float(value.imag), "real": _json_float(value.real)}
     return value
 
 
@@ -783,12 +823,14 @@ def write_dataset(
 
     The JSON walk runs in this function. An extra caller frame would make a
     994-deep cell exceed the recursion limit that this export still accepts.
+    Rendering finishes before the destination is opened.
     """
     validate_dataset_output(path)
     if isinstance(data, list):
         frame = pd.DataFrame({column: data})
     elif texts is not None:
-        frame = data.assign(**{column: texts})
+        frame = data.copy()
+        frame[column] = texts
     else:
         frame = data
     extension = Path(path).suffix.lower()
@@ -812,6 +854,8 @@ def write_dataset(
             ]
         except RecursionError as exc:
             raise ValueError(_NESTED_DATASET_VALUE) from exc
+        except (OverflowError, TypeError) as exc:
+            raise ValueError("Dataset value cannot be exported as JSON.") from exc
         text = "".join(f"{row}\n" for row in encoded) if lines else "[" + ",".join(encoded) + "]"
     if _return_text:
         return text

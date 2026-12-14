@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-14
+
+### Fixed
+
+- JSON and JSONL exports walk object arrays and nested Series, so a finite
+  Decimal or float keeps full `float` precision on cleaned, flagged, and split
+  files. Bytearrays use the same UTF-8 decoding as bytes. Zero-dimensional
+  signed and unsigned integer arrays are written as exact JSON integers.
+- Fractions serialize as JSON numbers when they round-trip exactly through a
+  float. Complex values serialize as `imag` and `real`, with non-finite parts
+  written as `null`. A fraction or finite complex component that would round
+  or overflow raises `ValueError` before a destination is opened.
+- Cleaned, flagged, and split exports accept a text column whose label is not
+  a string. Rendering still finishes before any destination is opened.
+
 ## [0.7.4] - 2026-12-14
 
 ### Fixed
