@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
+from verascan.loaders import _decode_json_value, _json_too_deep, _parse_json
 from verascan.report import calculate_contamination_rate, contamination_status
 
 
@@ -23,10 +24,22 @@ def report_metrics(data: dict[str, Any]) -> tuple[int, float, str]:
 
 def load_report(path: str) -> dict[str, Any]:
     """Read and validate JSON reports, including the 0.5.0 export schema."""
+    location = f"in Verascan JSON report '{path}'"
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        parsed = _parse_json(Path(path).read_text(encoding="utf-8"))
     except (json.JSONDecodeError, UnicodeError) as exc:
-        raise ValueError(f"Invalid Verascan JSON report: {exc}") from exc
+        raise ValueError(f"Invalid JSON {location}: {exc}") from exc
+    except RecursionError as exc:
+        raise _json_too_deep(location) from exc
+
+    data = _decode_json_value(parsed, location, include_fields=True)
+    try:
+        return _validate_report(data)
+    except ValueError as exc:
+        raise ValueError(f"Invalid Verascan JSON report '{path}': {exc}") from exc
+
+
+def _validate_report(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("A Verascan report must be a JSON object.")
     for key in ("train_size", "eval_size"):
@@ -47,7 +60,7 @@ def load_report(path: str) -> dict[str, Any]:
             if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < data[size]:
                 raise ValueError(f"Invalid report match '{field}': row index is out of bounds.")
         score = match.get("score")
-        if not isinstance(score, (int, float)) or not math.isfinite(score) or not -1 <= score <= 1:
+        if not isinstance(score, (int, float)) or not -1 <= score <= 1:
             raise ValueError("Invalid report match score: expected a number between -1 and 1.")
         if "raw_score" in match:
             raw = match["raw_score"]
@@ -59,11 +72,15 @@ def load_report(path: str) -> dict[str, Any]:
             raise ValueError("Invalid report match benchmark: expected text.")
     if "threshold" in data:
         threshold = data["threshold"]
-        if (
-            isinstance(threshold, bool)
-            or not isinstance(threshold, (int, float))
-            or not math.isfinite(threshold)
-        ):
+        try:
+            finite = (
+                not isinstance(threshold, bool)
+                and isinstance(threshold, (int, float))
+                and math.isfinite(threshold)
+            )
+        except OverflowError:
+            finite = False
+        if not finite:
             raise ValueError("Invalid report threshold: expected a finite number.")
     for field in ("methods_used", "benchmarks"):
         value = data.get(field, [])

@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-15
+
+### Fixed
+
+- Public benchmark audits preserve integer answers in mixed benchmark data,
+  including integers larger than the float range.
+- JSON and JSONL dataset exports handle deeply nested records and reject nonzero
+  Decimal values that underflow before writing any output.
+- JSON Lines uses LF record boundaries, including when read through the `.json`
+  compatibility path.
+- Dashboard validation reports invalid numeric values and excessive nesting with
+  the report path and identifies the affected numeric fields.
+- The split CLI rounds decimal ratios exactly and caps equivalent integer counts
+  consistently. Split validates selected engine options for every partition size.
+
 ## [0.7.7] - 2026-12-15
 
 ### Fixed

@@ -225,11 +225,11 @@ def audit(
         )
         all_records.extend(records)
 
-    eval_df = pd.DataFrame(all_records) if all_records else pd.DataFrame(columns=["text"])
+    eval_data = all_records if all_records else pd.DataFrame(columns=["text"])
     # *column* selects training text only. Benchmark answer/subject fields stay intact.
     base_report = check(
         train=train,
-        eval=eval_df,
+        eval=eval_data,
         methods=methods,
         threshold=threshold,
         column=column,

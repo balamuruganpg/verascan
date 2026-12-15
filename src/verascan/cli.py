@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import math
+import re
+import sys
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 from typing import NoReturn
 
@@ -16,6 +19,11 @@ from verascan.report import ContaminationReport, format_contamination_rate
 
 _USER_ERRORS = (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError)
 _REPORT_SUFFIXES = {".pdf", ".json", ".html"}
+_DECIMAL_DIGITS = r"\d(?:_?\d)*"
+_EVAL_SIZE_NUMBER = re.compile(
+    rf"[+-]?(?:{_DECIMAL_DIGITS}(?:\.(?:{_DECIMAL_DIGITS})?)?|\.{_DECIMAL_DIGITS})"
+    rf"(?:[eE][+-]?{_DECIMAL_DIGITS})?"
+)
 
 app = typer.Typer(
     name="verascan",
@@ -345,25 +353,32 @@ def dashboard(
     raise typer.Exit(code=code)
 
 
-def _parse_eval_size(value: str) -> float | int:
-    try:
-        return int(value)
-    except ValueError:
-        pass
-
+def _parse_eval_size(value: str) -> Decimal | int:
     message = "--eval-size requires a ratio between 0 and 1 or a nonnegative integer row count."
+    literal = value.strip()
+    if not _EVAL_SIZE_NUMBER.fullmatch(literal):
+        raise ValueError(message)
     try:
-        ratio = float(value)
-        exact = Decimal(value)
-    except (ValueError, InvalidOperation) as exc:
+        exact = Decimal(literal)
+    except InvalidOperation as exc:
         raise ValueError(message) from exc
 
-    if math.isfinite(ratio) and exact >= 0:
-        if exact <= 1:
-            return ratio
+    if exact.is_finite() and exact >= 0:
+        # A plain 1 is a row count. Decimal and exponent spellings up to 1 are ratios.
+        plain_count = "." not in literal and "e" not in literal.lower()
+        if not plain_count and exact <= 1:
+            return exact
         if exact == exact.to_integral_value():
-            return int(exact)
+            # Cap before conversion so a large exponent never expands into an integer.
+            return int(min(exact, sys.maxsize))
     raise ValueError(message)
+
+
+def _round_eval_ratio(ratio: Decimal, rows: int) -> int:
+    # Tiny exponents cannot yield half a row. Skip constructing their denominators.
+    if ratio.is_zero() or ratio.adjusted() < -len(str(rows)) - 1:
+        return 0
+    return round(rows * Fraction(ratio))
 
 
 @app.command()
@@ -405,6 +420,8 @@ def split(
         )
         parsed_eval_size = _parse_eval_size(eval_size)
         payload = load_eval_payload(input, column=column)
+        if isinstance(parsed_eval_size, Decimal):
+            parsed_eval_size = _round_eval_ratio(parsed_eval_size, len(payload.texts))
         _, _, summary = _split_loaded(
             payload,
             eval_size=parsed_eval_size,

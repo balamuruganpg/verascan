@@ -203,15 +203,15 @@ def _json_too_deep(location: str) -> ValueError:
     return ValueError(f"Invalid JSON {location}: JSON document is nested too deeply.")
 
 
-def _decode_json_value(value: Any, location: str) -> Any:
+def _decode_json_value(value: Any, location: str, *, include_fields: bool = False) -> Any:
     """Validate every member before duplicate keys can discard a value."""
     try:
-        return _walk_json_value(value, location)
+        return _walk_json_value(value, location, include_fields=include_fields)
     except RecursionError as exc:
         raise _json_too_deep(location) from exc
 
 
-def _walk_json_value(value: Any, location: str) -> Any:
+def _walk_json_value(value: Any, location: str, *, include_fields: bool) -> Any:
     # Keep one iterator per open container so the depth budget is independent
     # of the Python call stack. Visit members in source order, including duplicates.
     root: list[Any] = []
@@ -228,7 +228,11 @@ def _walk_json_value(value: Any, location: str) -> Any:
         if isinstance(key, str):
             require_unicode_text(key, f" {location}")
         if isinstance(item, _InvalidJSONConstant):
-            raise ValueError(f"Invalid JSON {location}: {item.literal} {item.detail}.")
+            detail = f"{item.literal} {item.detail}."
+            if include_fields and isinstance(key, str):
+                field = key if key.isidentifier() else repr(key)
+                raise ValueError(f"Invalid report {field} {location}: {detail}")
+            raise ValueError(f"Invalid JSON {location}: {detail}")
 
         decoded: Any = item
         if isinstance(item, _JSONObject):
@@ -320,12 +324,12 @@ def _json_document_rows(document: Any, path: str) -> Iterator[tuple[Any, str]]:
 
 def _load_json_payload(path: str, column: str, *, lines: bool) -> LoadedEval:
     if lines:
-        fh = _utf8_lines(path)
+        fh = _utf8_lines(path, newline="\n")
         try:
             return _records_payload(_jsonl_rows(fh, path), column)
         finally:
             fh.close()
-    content = "".join(_utf8_lines(path))
+    content = "".join(_utf8_lines(path, newline="\n"))
     try:
         document = _parse_json(content)
     except json.JSONDecodeError as exc:
@@ -701,14 +705,10 @@ def _json_tabular_default(value: Any) -> Any:
         ) from exc
 
 
-def _require_finite_json_decimal(value: Decimal) -> None:
-    """Reject a Decimal JSON cannot store as a finite float."""
+def _json_decimal(value: Decimal) -> float:
+    """Convert a finite Decimal without turning a nonzero value into zero."""
     message = f"{value} is not a finite JSON number."
-    try:
-        non_finite = bool(value.is_snan() or not value.is_finite())
-    except ValueError:
-        non_finite = True
-    if non_finite:
+    if not value.is_finite():
         raise ValueError(message)
     try:
         as_float = float(value)
@@ -716,6 +716,9 @@ def _require_finite_json_decimal(value: Decimal) -> None:
         raise ValueError(message) from exc
     if not math.isfinite(as_float):
         raise ValueError(message)
+    if as_float == 0 and not value.is_zero():
+        raise ValueError(f"{value} underflows the supported JSON float range.")
+    return as_float
 
 
 def _json_float(value: float | np.floating[Any]) -> float | None:
@@ -753,36 +756,18 @@ def _json_temporal(value: np.datetime64 | np.timedelta64) -> int | None:
     return int(milliseconds.astype(np.int64))
 
 
-def _json_export_value(value: Any, depth: int) -> Any:
-    """Keep finite floats at full precision and preserve tabular missing values.
-
-    Converting finite Decimals to float and walking the containers here avoids
-    the rounding that pandas' JSON writer applies to their contents.
-    """
-    if depth > _MAX_JSON_DEPTH:
-        raise RecursionError("JSON record depth limit exceeded")
-    if isinstance(value, (list, tuple)):
-        return [_json_export_value(item, depth + 1) for item in value]
-    if isinstance(value, dict):
-        rendered: dict[str, Any] = {}
-        for key, item in value.items():
-            label = _json_export_key(key)
-            if label in rendered:
-                raise ValueError("JSON object keys must be unique for record exports.")
-            rendered[label] = _json_export_value(item, depth + 1)
-        return rendered
+def _json_export_value(value: Any) -> Any:
+    """Convert one value to a JSON scalar, mapping or iterable of array items."""
+    if isinstance(value, (dict, list, tuple, pd.Series, pd.Index)):
+        return value
     if isinstance(value, np.ndarray):
         if value.dtype.kind in "mM" or value.dtype.names is not None:
             # Iteration keeps the dtype of temporal scalars and structured fields.
-            if value.ndim == 0:
-                return _json_export_value(value[()], depth)
-            return [_json_export_value(item, depth + 1) for item in value]
+            return iter(value) if value.ndim else _json_export_value(value[()])
         if value.dtype.kind in "bcfiuOSU":
-            return _json_export_value(value.tolist(), depth)
+            return _json_export_value(value.tolist())
     if isinstance(value, np.void) and value.dtype.names is not None:
-        return [_json_export_value(value[name], depth + 1) for name in value.dtype.names]
-    if isinstance(value, (pd.Series, pd.Index)):
-        return [_json_export_value(item, depth + 1) for item in value]
+        return (value[name] for name in value.dtype.names)
     if isinstance(value, (np.datetime64, np.timedelta64)):
         return _json_temporal(value)
     if isinstance(value, pd.Timestamp):
@@ -798,18 +783,54 @@ def _json_export_value(value: Any, depth: int) -> Any:
     if isinstance(value, timedelta):
         return _json_temporal(np.timedelta64(value))
     if isinstance(value, Decimal):
-        _require_finite_json_decimal(value)
-        return float(value)
+        return _json_decimal(value)
     if isinstance(value, (float, np.floating)):
         return _json_float(value)
     if isinstance(value, (complex, np.complexfloating)):
-        return _json_export_value({"imag": value.imag, "real": value.real}, depth)
+        return {"imag": value.imag, "real": value.real}
     if value is None or isinstance(value, (str, int)):
         return value
-    return _json_export_value(_json_tabular_default(value), depth)
+    return _json_export_value(_json_tabular_default(value))
 
 
 _NESTED_DATASET_VALUE = "Dataset value is nested too deeply."
+
+
+def _encode_json_record(record: dict[str, Any], encoder: json.JSONEncoder) -> str:
+    """Encode JSON containers iteratively using the reader's record depth budget."""
+    parts = ["{"]
+    stack: list[tuple[Iterator[tuple[int, tuple[Any, Any]]], set[str] | None]] = [
+        (enumerate(record.items()), set())
+    ]
+    while stack:
+        entries, labels = stack[-1]
+        entry = next(entries, None)
+        if entry is None:
+            stack.pop()
+            parts.append("]" if labels is None else "}")
+            continue
+        if len(stack) >= _MAX_JSON_DEPTH:
+            raise RecursionError("JSON record depth limit exceeded")
+        index, (key, item) = entry
+        if index:
+            parts.append(",")
+        if labels is not None:
+            label = _json_export_key(key)
+            if label in labels:
+                raise ValueError("JSON object keys must be unique for record exports.")
+            labels.add(label)
+            parts.extend((encoder.encode(label), ":"))
+
+        value = _json_export_value(item)
+        if isinstance(value, dict):
+            parts.append("{")
+            stack.append((enumerate(value.items()), set()))
+        elif isinstance(value, (list, tuple, pd.Series, pd.Index, Iterator)):
+            parts.append("[")
+            stack.append((enumerate((None, child) for child in value), None))
+        else:
+            parts.append(encoder.encode(value))
+    return "".join(parts)
 
 
 def _unique_csv_header(column: Any, label: str, used: set[str]) -> str:
@@ -925,10 +946,10 @@ def write_dataset(
             separators=(",", ":"),
         )
         try:
-            encoded = []
-            for row in frame.itertuples(index=False, name=None):
-                record = {key: _json_export_value(value, depth=2) for key, value in zip(keys, row)}
-                encoded.append(encoder.encode(record))
+            encoded = [
+                _encode_json_record(dict(zip(keys, row)), encoder)
+                for row in frame.itertuples(index=False, name=None)
+            ]
         except RecursionError as exc:
             raise ValueError(_NESTED_DATASET_VALUE) from exc
         except (OverflowError, TypeError) as exc:

@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from functools import lru_cache
 from itertools import accumulate, groupby
+from numbers import Integral
 from typing import Any
 
 from tqdm import tqdm
@@ -110,15 +111,18 @@ _SPLIT_COVER_SCORE = 0.90
 _MAX_TRAILING_COMMENT_WORDS = 2
 
 
-def _validate_semantic_threshold(threshold: float) -> None:
-    """Reject thresholds cosine similarity cannot use, before importing extras."""
+def _validate_semantic_parameters(threshold: float, batch_size: int) -> None:
+    """Validate the options for cosine similarity and encoding before importing extras."""
     if (
         isinstance(threshold, bool)
         or not isinstance(threshold, (int, float))
-        or not math.isfinite(threshold)
         or not 0.0 <= threshold <= 1.0
     ):
         raise ValueError("Semantic threshold must be between 0 and 1.")
+    if not isinstance(batch_size, Integral):
+        raise TypeError("batch_size must be an integer.")
+    if batch_size < 1:
+        raise ValueError("batch_size must be >= 1.")
 
 
 def _content_limit(model: Any) -> int | None:
@@ -881,11 +885,13 @@ def find_semantic_matches(
     Raises
     ------
     ValueError
-        If *threshold* is not a finite number in ``[0, 1]``.
+        If *threshold* is outside ``[0, 1]`` or *batch_size* is below 1.
+    TypeError
+        If *batch_size* is not an integer.
     ImportError
         If the semantic extras are not installed or broken.
     """
-    _validate_semantic_threshold(threshold)
+    _validate_semantic_parameters(threshold, batch_size)
     require()
 
     if not train_texts or not eval_texts:

@@ -15,7 +15,7 @@ from typing import Any
 import pandas as pd
 
 from verascan.core import _validate_methods, check
-from verascan.engines.fuzzy import _validate_fuzzy_parameters
+from verascan.engines.fuzzy import _validate_fuzzy_parameters, _validate_fuzzy_threshold
 from verascan.engines.ngram import _validate_ngram_parameters
 from verascan.loaders import (
     DataInput,
@@ -210,6 +210,18 @@ def _split_loaded(
     else:
         raise TypeError(f"eval_size must be float or int, got {type(eval_size).__name__}")
 
+    if "ngram" in methods:
+        _validate_ngram_parameters(ngram_n, ngram_max_count)
+        # This threshold governs the fuzzy residual check for short rows.
+        if not {"fuzzy", "semantic"}.intersection(methods):
+            _validate_fuzzy_threshold(threshold)
+    if "fuzzy" in methods:
+        _validate_fuzzy_parameters(threshold, num_perm)
+    if "semantic" in methods:
+        from verascan.engines.semantic import _validate_semantic_parameters
+
+        _validate_semantic_parameters(threshold, batch_size)
+
     # Generate shuffled indices
     indices = list(range(n))
     if seed is not None:
@@ -221,17 +233,6 @@ def _split_loaded(
     # Initial candidate partition
     eval_indices = indices[:target_eval]
     train_indices = indices[target_eval:]
-
-    if not eval_indices or not train_indices:
-        # These parameters are normally validated by the engines during check().
-        if "ngram" in methods:
-            _validate_ngram_parameters(ngram_n, ngram_max_count)
-        if "fuzzy" in methods:
-            _validate_fuzzy_parameters(threshold, num_perm)
-        if "semantic" in methods:
-            from verascan.engines.semantic import _validate_semantic_threshold
-
-            _validate_semantic_threshold(threshold)
 
     all_texts = payload.texts
     moved_count = 0

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from itertools import product
+from numbers import Integral
 
 import numpy as np
 from datasketch import MinHash
@@ -54,9 +55,15 @@ def _make_minhash(shingles: set[str], num_perm: int) -> MinHash:
     return mh
 
 
-def _validate_fuzzy_parameters(threshold: float, num_perm: int) -> None:
+def _validate_fuzzy_threshold(threshold: float) -> None:
     if isinstance(threshold, bool) or not 0 <= threshold <= 1:
         raise ValueError("Fuzzy threshold must be between 0 and 1.")
+
+
+def _validate_fuzzy_parameters(threshold: float, num_perm: int) -> None:
+    _validate_fuzzy_threshold(threshold)
+    if not isinstance(num_perm, Integral):
+        raise TypeError("num_perm must be an integer.")
     if num_perm < 2:
         raise ValueError("Fuzzy matching requires at least two MinHash permutations.")
 
