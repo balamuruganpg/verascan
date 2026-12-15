@@ -20,6 +20,7 @@ import stat
 import sys
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
@@ -39,6 +40,9 @@ _HF_DATASET_TYPE: type | None = None
 _DATA_SUFFIXES = {".csv", ".jsonl", ".json"}
 _BAD_UTF8_BYTES = re.compile(r"[\udc80-\udcff]")
 _CSV_LIMIT_LOCK = Lock()
+_JSON_WHITESPACE = " \t\r\n"
+# Count levels within a record, excluding the surrounding dataset array.
+_MAX_JSON_DEPTH = 1000
 
 
 class LoadedEval(NamedTuple):
@@ -72,6 +76,9 @@ class LoadedEval(NamedTuple):
             if len(series):
                 kind = type(series.iat[0])
                 if kind in (bool, int, float) and all(type(value) is kind for value in series):
+                    # Apart from native integer dtypes, pandas may try converting to float.
+                    if kind is int and not all(-(2**63) <= value < 2**64 for value in series):
+                        continue
                     frame.isetitem(position, series.infer_objects())
         return cast("pd.DataFrame", frame.iloc[indices].reset_index(drop=True))
 
@@ -109,14 +116,10 @@ def _utf8_lines(path: str, *, newline: str | None = None) -> Generator[str, None
             yield line
 
 
-def _load_csv(path: str, column: str) -> LoadedEval:
-    """Read CSV cells as literal text, including NUL and a leading UTF-8 BOM.
-
-    pandas' C parser stops a field at the first ``\\x00``. The stdlib reader
-    keeps the same characters JSONL preserves, so a written CSV reloads unchanged.
-    """
+@contextmanager
+def _large_csv_fields() -> Iterator[None]:
     # The reader uses a process-wide limit while the writer has no field
-    # limit. Restore it after parsing, including when concurrent loads fail.
+    # limit. Serialize changes and always restore the original limit.
     with _CSV_LIMIT_LOCK:
         previous_limit = csv.field_size_limit()
         try:
@@ -125,9 +128,19 @@ def _load_csv(path: str, column: str) -> LoadedEval:
             except OverflowError:
                 # Some Python builds use a 32-bit C long for the limit.
                 csv.field_size_limit(2**31 - 1)
-            return _read_csv(path, column)
+            yield
         finally:
             csv.field_size_limit(previous_limit)
+
+
+def _load_csv(path: str, column: str) -> LoadedEval:
+    """Read CSV cells as literal text, including NUL and a leading UTF-8 BOM.
+
+    pandas' C parser stops a field at the first ``\\x00``. The stdlib reader
+    keeps the same characters JSONL preserves, so a written CSV reloads unchanged.
+    """
+    with _large_csv_fields():
+        return _read_csv(path, column)
 
 
 def _read_csv(path: str, column: str) -> LoadedEval:
@@ -195,24 +208,43 @@ def _decode_json_value(value: Any, location: str) -> Any:
     try:
         return _walk_json_value(value, location)
     except RecursionError as exc:
-        # Catch after the nested walk unwinds. Raising here still has stack.
         raise _json_too_deep(location) from exc
 
 
 def _walk_json_value(value: Any, location: str) -> Any:
-    if isinstance(value, _InvalidJSONConstant):
-        raise ValueError(f"Invalid JSON {location}: {value.literal} {value.detail}.")
-    if isinstance(value, _JSONObject):
-        result = {}
-        for key, item in value.pairs:
+    # Keep one iterator per open container so the depth budget is independent
+    # of the Python call stack. Visit members in source order, including duplicates.
+    root: list[Any] = []
+    stack: list[tuple[Iterator[tuple[Any, Any]], Any]] = [(iter([(0, value)]), root)]
+    while stack:
+        items, target = stack[-1]
+        entry = next(items, None)
+        if entry is None:
+            stack.pop()
+            continue
+        if len(stack) > _MAX_JSON_DEPTH:
+            raise RecursionError("JSON record depth limit exceeded")
+        key, item = entry
+        if isinstance(key, str):
             require_unicode_text(key, f" {location}")
-            result[key] = _walk_json_value(item, location)
-        return result
-    if isinstance(value, list):
-        return [_walk_json_value(item, location) for item in value]
-    if isinstance(value, str):
-        require_unicode_text(value, f" {location}")
-    return value
+        if isinstance(item, _InvalidJSONConstant):
+            raise ValueError(f"Invalid JSON {location}: {item.literal} {item.detail}.")
+
+        decoded: Any = item
+        if isinstance(item, _JSONObject):
+            decoded = {}
+            stack.append((iter(item.pairs), decoded))
+        elif isinstance(item, list):
+            decoded = []
+            stack.append((enumerate(item), decoded))
+        elif isinstance(item, str):
+            require_unicode_text(item, f" {location}")
+
+        if isinstance(target, list):
+            target.append(decoded)
+        else:
+            target[key] = decoded
+    return root[0]
 
 
 def _parse_json_float(text: str) -> float | _InvalidJSONConstant:
@@ -224,7 +256,16 @@ def _parse_json_float(text: str) -> float | _InvalidJSONConstant:
         return _InvalidJSONConstant(text, "is not a finite JSON number")
     if not math.isfinite(value):
         return _InvalidJSONConstant(text, "is not a finite JSON number")
+    if value == 0 and any(digit in "123456789" for digit in text.lower().partition("e")[0]):
+        return _InvalidJSONConstant(text, "underflows the supported JSON float range")
     return value
+
+
+def _parse_json_int(text: str) -> int | _InvalidJSONConstant:
+    try:
+        return int(text)
+    except ValueError:
+        return _InvalidJSONConstant("integer literal", "exceeds Python's integer conversion limit")
 
 
 def _parse_json(text: str) -> Any:
@@ -234,6 +275,7 @@ def _parse_json(text: str) -> Any:
         object_pairs_hook=_JSONObject,
         parse_constant=_InvalidJSONConstant,
         parse_float=_parse_json_float,
+        parse_int=_parse_json_int,
     )
 
 
@@ -257,7 +299,7 @@ def _records_payload(rows: Iterable[tuple[Any, str]], column: str) -> LoadedEval
 
 def _jsonl_rows(fh: Iterable[str], path: str) -> Iterator[tuple[Any, str]]:
     for line_no, line in enumerate(fh, start=1):
-        if not line.strip():
+        if not line.strip(_JSON_WHITESPACE):
             continue
         location = f"on line {line_no} of '{path}'"
         try:
@@ -711,34 +753,36 @@ def _json_temporal(value: np.datetime64 | np.timedelta64) -> int | None:
     return int(milliseconds.astype(np.int64))
 
 
-def _json_export_value(value: Any) -> Any:
+def _json_export_value(value: Any, depth: int) -> Any:
     """Keep finite floats at full precision and preserve tabular missing values.
 
     Converting finite Decimals to float and walking the containers here avoids
     the rounding that pandas' JSON writer applies to their contents.
     """
+    if depth > _MAX_JSON_DEPTH:
+        raise RecursionError("JSON record depth limit exceeded")
     if isinstance(value, (list, tuple)):
-        return [_json_export_value(item) for item in value]
+        return [_json_export_value(item, depth + 1) for item in value]
     if isinstance(value, dict):
         rendered: dict[str, Any] = {}
         for key, item in value.items():
             label = _json_export_key(key)
             if label in rendered:
                 raise ValueError("JSON object keys must be unique for record exports.")
-            rendered[label] = _json_export_value(item)
+            rendered[label] = _json_export_value(item, depth + 1)
         return rendered
     if isinstance(value, np.ndarray):
         if value.dtype.kind in "mM" or value.dtype.names is not None:
             # Iteration keeps the dtype of temporal scalars and structured fields.
             if value.ndim == 0:
-                return _json_export_value(value[()])
-            return [_json_export_value(item) for item in value]
+                return _json_export_value(value[()], depth)
+            return [_json_export_value(item, depth + 1) for item in value]
         if value.dtype.kind in "bcfiuOSU":
-            return _json_export_value(value.tolist())
+            return _json_export_value(value.tolist(), depth)
     if isinstance(value, np.void) and value.dtype.names is not None:
-        return [_json_export_value(value[name]) for name in value.dtype.names]
+        return [_json_export_value(value[name], depth + 1) for name in value.dtype.names]
     if isinstance(value, (pd.Series, pd.Index)):
-        return [_json_export_value(item) for item in value]
+        return [_json_export_value(item, depth + 1) for item in value]
     if isinstance(value, (np.datetime64, np.timedelta64)):
         return _json_temporal(value)
     if isinstance(value, pd.Timestamp):
@@ -759,8 +803,10 @@ def _json_export_value(value: Any) -> Any:
     if isinstance(value, (float, np.floating)):
         return _json_float(value)
     if isinstance(value, (complex, np.complexfloating)):
-        return {"imag": _json_float(value.imag), "real": _json_float(value.real)}
-    return value
+        return _json_export_value({"imag": value.imag, "real": value.real}, depth)
+    if value is None or isinstance(value, (str, int)):
+        return value
+    return _json_export_value(_json_tabular_default(value), depth)
 
 
 _NESTED_DATASET_VALUE = "Dataset value is nested too deeply."
@@ -815,8 +861,9 @@ def _pandas_csv_text(frame: pd.DataFrame, header: bool | list[str] = True) -> st
 
 
 def _formatted_csv_header(frame: pd.DataFrame) -> list[str]:
-    rows = list(csv.reader(io.StringIO(_pandas_csv_text(frame.iloc[:0]))))
-    return rows[0] if rows else []
+    header = _pandas_csv_text(frame.iloc[:0])
+    with _large_csv_fields():
+        return next(csv.reader(io.StringIO(header)), [])
 
 
 def _render_csv(frame: pd.DataFrame) -> str:
@@ -853,9 +900,7 @@ def write_dataset(
 ) -> str | None:
     """Export a text list or a table, with optional preloaded text values.
 
-    The JSON walk runs in this function. An extra caller frame would make a
-    994-deep cell exceed the recursion limit that this export still accepts.
-    Rendering finishes before the destination is opened.
+    Rendering and depth validation finish before the destination is opened.
     """
     validate_dataset_output(path)
     if isinstance(data, list):
@@ -877,13 +922,12 @@ def write_dataset(
         encoder = json.JSONEncoder(
             ensure_ascii=False,
             allow_nan=False,
-            default=_json_tabular_default,
             separators=(",", ":"),
         )
         try:
             encoded = []
             for row in frame.itertuples(index=False, name=None):
-                record = {key: _json_export_value(value) for key, value in zip(keys, row)}
+                record = {key: _json_export_value(value, depth=2) for key, value in zip(keys, row)}
                 encoded.append(encoder.encode(record))
         except RecursionError as exc:
             raise ValueError(_NESTED_DATASET_VALUE) from exc

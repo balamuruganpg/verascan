@@ -15,6 +15,8 @@ from typing import Any
 import pandas as pd
 
 from verascan.core import _validate_methods, check
+from verascan.engines.fuzzy import _validate_fuzzy_parameters
+from verascan.engines.ngram import _validate_ngram_parameters
 from verascan.loaders import (
     DataInput,
     LoadedEval,
@@ -219,6 +221,17 @@ def _split_loaded(
     # Initial candidate partition
     eval_indices = indices[:target_eval]
     train_indices = indices[target_eval:]
+
+    if not eval_indices or not train_indices:
+        # These parameters are normally validated by the engines during check().
+        if "ngram" in methods:
+            _validate_ngram_parameters(ngram_n, ngram_max_count)
+        if "fuzzy" in methods:
+            _validate_fuzzy_parameters(threshold, num_perm)
+        if "semantic" in methods:
+            from verascan.engines.semantic import _validate_semantic_threshold
+
+            _validate_semantic_threshold(threshold)
 
     all_texts = payload.texts
     moved_count = 0

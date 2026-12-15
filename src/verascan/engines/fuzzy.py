@@ -54,6 +54,13 @@ def _make_minhash(shingles: set[str], num_perm: int) -> MinHash:
     return mh
 
 
+def _validate_fuzzy_parameters(threshold: float, num_perm: int) -> None:
+    if isinstance(threshold, bool) or not 0 <= threshold <= 1:
+        raise ValueError("Fuzzy threshold must be between 0 and 1.")
+    if num_perm < 2:
+        raise ValueError("Fuzzy matching requires at least two MinHash permutations.")
+
+
 def find_fuzzy_matches(
     train_texts: list[str],
     eval_texts: list[str],
@@ -76,10 +83,7 @@ def find_fuzzy_matches(
     show_progress:
         Show tqdm progress bars.
     """
-    if isinstance(threshold, bool) or not 0 <= threshold <= 1:
-        raise ValueError("Fuzzy threshold must be between 0 and 1.")
-    if num_perm < 2:
-        raise ValueError("Fuzzy matching requires at least two MinHash permutations.")
+    _validate_fuzzy_parameters(threshold, num_perm)
     if not train_texts or not eval_texts:
         return []
 

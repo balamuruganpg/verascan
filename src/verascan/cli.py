@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import NoReturn
 
@@ -349,11 +349,21 @@ def _parse_eval_size(value: str) -> float | int:
     try:
         return int(value)
     except ValueError:
-        try:
-            ratio = float(value)
-        except ValueError as exc:
-            raise ValueError("--eval-size requires a ratio or an integer row count.") from exc
-        return int(ratio) if ratio > 1 and ratio.is_integer() else ratio
+        pass
+
+    message = "--eval-size requires a ratio between 0 and 1 or a nonnegative integer row count."
+    try:
+        ratio = float(value)
+        exact = Decimal(value)
+    except (ValueError, InvalidOperation) as exc:
+        raise ValueError(message) from exc
+
+    if math.isfinite(ratio) and exact >= 0:
+        if exact <= 1:
+            return ratio
+        if exact == exact.to_integral_value():
+            return int(exact)
+    raise ValueError(message)
 
 
 @app.command()

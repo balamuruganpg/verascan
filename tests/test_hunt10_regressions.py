@@ -124,7 +124,7 @@ def test_hunt10_1_finite_numbers_load_and_export_at_full_precision(tmp_path):
     train = _write_dataset(tmp_path, "train.jsonl", '{"text":"inf"}')
     evaluation = tmp_path / "eval.jsonl"
     evaluation.write_text(
-        '{"text":1e308,"weight":1.7976931348623157e+308,"small":1e-400,"plain":1e308}\n',
+        '{"text":1e308,"weight":1.7976931348623157e+308,"small":5e-324,"plain":1e308}\n',
         encoding="utf-8",
     )
     cleaned = tmp_path / "cleaned.json"
@@ -135,7 +135,7 @@ def test_hunt10_1_finite_numbers_load_and_export_at_full_precision(tmp_path):
         {
             "text": "1e+308",
             "weight": 1.7976931348623157e308,
-            "small": 0.0,
+            "small": 5e-324,
             "plain": 1e308,
         }
     ]

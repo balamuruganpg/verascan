@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-15
+
+### Fixed
+
+- CSV split exports preserve headers beyond the default CSV field limit.
+- Cleaned, flagged, and split DataFrames preserve large JSON integers exactly,
+  including when one partition is empty.
+- JSON and JSONL exports and loaders share a record depth limit. Loads reject
+  nonzero numbers that underflow to zero and name the affected file and record
+  when an integer exceeds the conversion limit.
+- JSON Lines rejects malformed whitespace on otherwise blank records, including
+  when read through the `.json` compatibility path.
+- The split CLI validates evaluation sizes before rounding. Split validates
+  the selected engines' options even when a partition is empty.
+
 ## [0.7.6] - 2026-12-15
 
 ### Fixed
