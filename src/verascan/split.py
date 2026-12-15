@@ -20,9 +20,7 @@ from verascan.loaders import (
     LoadedEval,
     _commit_dataset_text,
     _render_dataset_rows,
-    _require_unique_json_columns,
     load_eval_payload,
-    validate_dataset_output,
     validate_output_paths,
 )
 from verascan.report import (
@@ -194,8 +192,6 @@ def _split_loaded(
     ngram_max_count: int = 10,
     show_progress: bool = False,
 ) -> tuple[list[str] | pd.DataFrame, list[str] | pd.DataFrame, SplitResult]:
-    if output_train and output_eval and Path(output_train).resolve() == Path(output_eval).resolve():
-        raise ValueError("--output-train and --output-eval must use different paths.")
     if move_to not in {"train", "drop"}:
         raise ValueError(f"Unknown move_to option '{move_to}'. Valid options: 'train', 'drop'")
 
@@ -274,17 +270,15 @@ def _split_loaded(
     # Render every destination before opening one, and before materializing the
     # returned frames. A bad JSON value must not commit one file or surface as
     # an unrelated conversion error.
-    columns = payload.frame.columns if payload.frame is not None else payload.columns
     pending: list[tuple[str, str]] = []
     for output, indices in exports:
         if output:
-            validate_dataset_output(output)
-            _require_unique_json_columns(columns, output)
             pending.append((output, _render_dataset_rows(payload, indices, output, column=column)))
     train_data = payload.take(train_indices)
     eval_data = payload.take(eval_indices)
-    for output, text in pending:
+    for output, _ in pending:
         Path(output).parent.mkdir(parents=True, exist_ok=True)
+    for output, text in pending:
         _commit_dataset_text(output, text)
 
     summary = SplitResult(

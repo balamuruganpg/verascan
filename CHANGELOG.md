@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-15
+
+### Fixed
+
+- Cleaned, flagged, and split DataFrames keep original column labels and
+  preserve integer precision in mixed metadata. A full MultiIndex key can
+  select the text column when other labels repeat.
+- CSV keeps distinct labels that render as blank and writes a memoryview as
+  the bytes in the view. JSON and JSONL reject invalid Unicode and inexact
+  extended-precision floats before opening a destination.
+- JSON and JSONL preserve numeric precision inside pandas indexes and
+  structured NumPy arrays. Zero-dimensional string and bytes arrays serialize
+  as scalars. Dates and durations use exact milliseconds across containers.
+- Split rejects output paths that would require one destination to be both a
+  file and the parent of another destination.
+
 ## [0.7.5] - 2026-12-14
 
 ### Fixed

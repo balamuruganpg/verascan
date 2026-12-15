@@ -20,7 +20,7 @@ import stat
 import sys
 from collections import Counter
 from collections.abc import Generator, Iterable, Iterator
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -49,20 +49,30 @@ class LoadedEval(NamedTuple):
     columns: list[str] | None = None
     frame: pd.DataFrame | None = None
 
+    def _records_frame(self, indices: list[int] | None = None) -> pd.DataFrame:
+        assert self.records is not None
+        columns = self.columns
+        if columns is None:
+            columns = list(dict.fromkeys(key for row in self.records for key in row))
+        records = self.records if indices is None else [self.records[i] for i in indices]
+        labels = pd.Index(columns, dtype=object, tupleize_cols=False)
+        return pd.DataFrame(records, columns=labels, dtype=object)
+
     def take(self, indices: list[int]) -> list[str] | pd.DataFrame:
-        """Return original rows in order, preserving nullable integer values."""
+        """Return original rows in order, preserving labels and values."""
         if self.frame is not None:
             return cast("pd.DataFrame", self.frame.iloc[indices].reset_index(drop=True))
         if self.records is None:
             return [self.texts[i] for i in indices]
 
-        frame = pd.DataFrame(self.records, columns=self.columns, dtype=object)
+        frame = self._records_frame()
         for position, (_, series) in enumerate(frame.items()):
-            # NumPy's inferred float dtype would round an integer beside a
-            # null. Keep the original objects in those columns.
-            if series.hasnans and pd.api.types.infer_dtype(series, skipna=True) == "integer":
-                continue
-            frame.isetitem(position, series.infer_objects())
+            # Infer dtypes for homogeneous Python numbers. Mixed or NumPy
+            # objects can lose integer precision, float width or missing values.
+            if len(series):
+                kind = type(series.iat[0])
+                if kind in (bool, int, float) and all(type(value) is kind for value in series):
+                    frame.isetitem(position, series.infer_objects())
         return cast("pd.DataFrame", frame.iloc[indices].reset_index(drop=True))
 
 
@@ -160,6 +170,8 @@ def _read_csv(path: str, column: str) -> LoadedEval:
 def _text_value(value: Any, column: str, location: str) -> str:
     if not isinstance(value, str) and pd.api.types.is_scalar(value) and pd.isna(value):
         raise ValueError(f"Missing text for '{column}' {location}.")
+    if isinstance(value, memoryview):
+        value = value.tobytes()
     text = str(value)
     require_unicode_text(text, f" {location}")
     return text
@@ -284,14 +296,30 @@ def _load_json_payload(path: str, column: str, *, lines: bool) -> LoadedEval:
     return _records_payload(_json_document_rows(document, path), column)
 
 
-def _load_dataframe(df: pd.DataFrame, column: str) -> list[str]:
-    if column not in df.columns:
+def _text_column_position(columns: pd.Index, column: str) -> int:
+    try:
+        if isinstance(column, tuple) and (
+            not isinstance(columns, pd.MultiIndex) or len(column) == columns.nlevels
+        ):
+            # A full tuple can match one position even on a non-unique index.
+            positions = columns.get_indexer_for([column])
+            if positions[0] == -1:
+                raise KeyError(column)
+            if len(positions) == 1:
+                return int(positions[0])
+        else:
+            position = columns.get_loc(column)
+            if isinstance(position, (int, np.integer)):
+                return int(position)
+    except KeyError as exc:
         raise KeyError(
-            f"Column '{column}' not found in DataFrame. Available columns: {list(df.columns)}"
-        )
-    values = df[column]
-    if isinstance(values, pd.DataFrame):
-        raise ValueError(f"Text column '{column}' must identify a single DataFrame column.")
+            f"Column '{column}' not found in DataFrame. Available columns: {list(columns)}"
+        ) from exc
+    raise ValueError(f"Text column '{column}' must identify a single DataFrame column.")
+
+
+def _load_dataframe(df: pd.DataFrame, column: str) -> list[str]:
+    values = df.iloc[:, _text_column_position(df.columns, column)]
     return [
         _text_value(value, column, f"at row {index} of the DataFrame")
         for index, value in enumerate(values, 1)
@@ -385,15 +413,15 @@ def load_eval_payload(
 
     # --- pandas DataFrame -------------------------------------------------
     if isinstance(source, pd.DataFrame):
-        texts = _load_dataframe(source, column)
-        if not source.columns.is_unique:
-            # Record dictionaries would collapse repeated metadata labels.
-            return LoadedEval(texts=texts, columns=list(source.columns), frame=source.copy())
-        return LoadedEval(
-            texts=texts,
-            records=cast(list[dict[str, Any]], source.to_dict(orient="records")),
-            columns=list(source.columns),
-        )
+        frame = source.copy()
+        texts = _load_dataframe(frame, column)
+        columns = list(frame.columns)
+        # Keep report metadata available for unique labels. The frame is the
+        # source for row exports and preserves both label identity and dtypes.
+        records = None
+        if frame.columns.is_unique:
+            records = [dict(zip(columns, row)) for row in frame.itertuples(index=False, name=None)]
+        return LoadedEval(texts, records, columns, frame)
 
     # --- HuggingFace Dataset (optional) -----------------------------------
     hf_type = _get_hf_dataset_type()
@@ -517,7 +545,7 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
 
 
 def validate_output_paths(inputs: Iterable[object], outputs: dict[str, str | None]) -> None:
-    """Reject path and inode collisions before any destination is written."""
+    """Reject colliding files and directory requirements before writing."""
     if not any(outputs.values()):
         return
     sources = [
@@ -541,6 +569,8 @@ def validate_output_paths(inputs: Iterable[object], outputs: dict[str, str | Non
         for previous, (previous_path, previous_id) in destinations.items():
             if resolved == previous_path or (identity is not None and identity == previous_id):
                 raise ValueError(f"{previous} and {option} must use different paths.")
+            if previous_path in resolved.parents or resolved in previous_path.parents:
+                raise ValueError(f"{previous} and {option} cannot be nested output paths.")
         if identity is not None and not stat.S_ISREG(path.stat().st_mode):
             raise ValueError(f"{option} path '{output}' must be a regular file.")
         destinations[option] = resolved, identity
@@ -555,12 +585,7 @@ def _selected_export(
         return payload.frame.iloc[indices], texts
     if payload.records is None:
         return texts, None
-    records = [payload.records[i] for i in indices]
-    columns = payload.columns
-    if columns is None:
-        columns = list(dict.fromkeys(key for row in payload.records for key in row))
-    frame = pd.DataFrame(records, columns=columns, dtype=object)
-    return frame, texts if payload.texts else None
+    return payload._records_frame(indices), texts if payload.texts else None
 
 
 def write_dataset_rows(
@@ -590,7 +615,7 @@ def _render_dataset_rows(
 
 def _commit_dataset_text(path: str, text: str) -> None:
     """Write an export that has already been rendered."""
-    with Path(path).open("w", encoding="utf-8", errors="backslashreplace") as output:
+    with Path(path).open("w", encoding="utf-8", newline="") as output:
         output.write(text)
 
 
@@ -602,31 +627,29 @@ def _json_export_key(key: Any) -> str:
     return str(key)
 
 
-def _require_unique_json_columns(columns: Any, path: str) -> None:
+def _json_column_keys(columns: pd.Index) -> list[str]:
     """Reject repeated labels before a JSON or JSONL destination is opened.
 
     ``Index.is_unique`` treats ``"1"`` and ``1`` as different labels. Both become
     the JSON key ``"1"``, so the later value would replace the text that was scored.
     """
-    if Path(path).suffix.lower() not in {".json", ".jsonl"} or columns is None:
-        return
-    repeated = (
-        not columns.is_unique
-        if isinstance(columns, pd.Index)
-        else len(columns) != len(dict.fromkeys(columns))
-    )
     labels = [_json_export_key(column) for column in columns]
-    if repeated or len(labels) != len(set(labels)):
+    if not columns.is_unique or len(labels) != len(set(labels)):
         raise ValueError("DataFrame columns must be unique for JSON record exports.")
+    return labels
 
 
 def _json_tabular_default(value: Any) -> Any:
     if isinstance(value, Fraction):
         return _json_exact_fraction(value)
+    if isinstance(value, memoryview):
+        value = value.tobytes()
     if isinstance(value, (bytes, bytearray)):
         return value.decode("utf-8")
-    if isinstance(value, np.unsignedinteger):
+    if isinstance(value, np.integer):
         return int(value)
+    if isinstance(value, np.bool_):
+        return bool(value)
     # Preserve pandas' representations for timestamps and other non-JSON types.
     try:
         return json.loads(pd.Series([value], dtype=object).to_json(orient="values"))[0]
@@ -676,6 +699,18 @@ def _json_exact_fraction(value: Fraction) -> float:
     return as_float
 
 
+def _json_temporal(value: np.datetime64 | np.timedelta64) -> int | None:
+    """Use pandas' millisecond convention and detect loss in NumPy casts."""
+    if np.isnat(value):
+        return None
+    if isinstance(value, np.timedelta64) and np.datetime_data(value.dtype)[0] in {"Y", "M"}:
+        raise ValueError(f"{value!s} has no fixed duration in milliseconds.")
+    milliseconds = value.astype(f"{value.dtype.kind}8[ms]")
+    if np.isnat(milliseconds) or milliseconds.astype(value.dtype) != value:
+        raise ValueError(f"{value!s} is not an exact millisecond value for JSON export.")
+    return int(milliseconds.astype(np.int64))
+
+
 def _json_export_value(value: Any) -> Any:
     """Keep finite floats at full precision and preserve tabular missing values.
 
@@ -692,11 +727,32 @@ def _json_export_value(value: Any) -> Any:
                 raise ValueError("JSON object keys must be unique for record exports.")
             rendered[label] = _json_export_value(item)
         return rendered
-    if isinstance(value, np.ndarray) and value.dtype.kind in "bcfiuO":
-        # Numeric and object arrays convert to nested lists, or a scalar at 0-d.
-        return _json_export_value(value.tolist())
-    if isinstance(value, pd.Series):
-        return _json_export_value(value.tolist())
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind in "mM" or value.dtype.names is not None:
+            # Iteration keeps the dtype of temporal scalars and structured fields.
+            if value.ndim == 0:
+                return _json_export_value(value[()])
+            return [_json_export_value(item) for item in value]
+        if value.dtype.kind in "bcfiuOSU":
+            return _json_export_value(value.tolist())
+    if isinstance(value, np.void) and value.dtype.names is not None:
+        return [_json_export_value(value[name]) for name in value.dtype.names]
+    if isinstance(value, (pd.Series, pd.Index)):
+        return [_json_export_value(item) for item in value]
+    if isinstance(value, (np.datetime64, np.timedelta64)):
+        return _json_temporal(value)
+    if isinstance(value, pd.Timestamp):
+        return _json_temporal(value.to_datetime64())
+    if isinstance(value, pd.Timedelta):
+        return _json_temporal(value.to_timedelta64())
+    if value is pd.NaT:
+        return None
+    if isinstance(value, datetime) and value.utcoffset() is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    if isinstance(value, date):
+        return _json_temporal(np.datetime64(value))
+    if isinstance(value, timedelta):
+        return _json_temporal(np.timedelta64(value))
     if isinstance(value, Decimal):
         _require_finite_json_decimal(value)
         return float(value)
@@ -708,40 +764,6 @@ def _json_export_value(value: Any) -> Any:
 
 
 _NESTED_DATASET_VALUE = "Dataset value is nested too deeply."
-
-
-def _is_missing_label(value: Any) -> bool:
-    if isinstance(value, (str, bytes, list, tuple, dict, set)):
-        return False
-    try:
-        missing = pd.isna(value)
-    except (TypeError, ValueError):
-        return False
-    if isinstance(missing, np.ndarray):
-        return False
-    return bool(missing)
-
-
-def _same_label(left: Any, right: Any) -> bool:
-    if left is right:
-        return True
-    try:
-        equal = left == right
-    except (TypeError, ValueError):
-        return False
-    if isinstance(equal, np.ndarray):
-        return False
-    return bool(equal)
-
-
-def _header_group_mixes_labels(columns: list[Any], indexes: list[int]) -> bool:
-    if len(indexes) < 2:
-        return False
-    labels = [columns[index] for index in indexes]
-    if all(_is_missing_label(label) for label in labels):
-        return False
-    first = labels[0]
-    return any(not _same_label(first, label) for label in labels[1:])
 
 
 def _unique_csv_header(column: Any, label: str, used: set[str]) -> str:
@@ -756,23 +778,22 @@ def _unique_csv_header(column: Any, label: str, used: set[str]) -> str:
     return candidate
 
 
-def _disambiguated_csv_headers(columns: list[Any], formatted: list[str]) -> list[str] | None:
+def _disambiguated_csv_headers(columns: pd.Index, formatted: list[str]) -> list[str] | None:
     """Keep a string column's header when a different label displays the same way.
 
-    Repeated equal labels stay repeated, and missing labels keep the header
-    pandas writes. The string label keeps the shared header so reloading that
-    column returns the text that was scored.
+    Repeated equal labels stay repeated. The literal string label keeps the
+    shared header, including when other labels also format as an empty string.
     """
     groups: dict[str, list[int]] = {}
     for index, label in enumerate(formatted):
         groups.setdefault(label, []).append(index)
-    if not any(_header_group_mixes_labels(columns, indexes) for indexes in groups.values()):
-        return None
     used = set(formatted)
-    headers = list(formatted)
+    headers = None
     for label, indexes in groups.items():
-        if not _header_group_mixes_labels(columns, indexes):
+        if len(indexes) < 2 or len(columns.take(indexes).unique()) == 1:
             continue
+        if headers is None:
+            headers = list(formatted)
         keepers = [
             index
             for index in indexes
@@ -799,10 +820,21 @@ def _formatted_csv_header(frame: pd.DataFrame) -> list[str]:
 
 
 def _render_csv(frame: pd.DataFrame) -> str:
+    views = [
+        (row, column, value)
+        for column, (_, series) in enumerate(frame.items())
+        if series.dtype == object
+        for row, value in enumerate(series)
+        if isinstance(value, memoryview)
+    ]
+    if views:
+        frame = frame.copy()
+        for row, column, value in views:
+            frame.iat[row, column] = value.tobytes()
     if isinstance(frame.columns, pd.MultiIndex):
         return _pandas_csv_text(frame)
     formatted = _formatted_csv_header(frame)
-    columns = list(frame.columns)
+    columns = frame.columns
     if len(formatted) != len(columns):
         return _pandas_csv_text(frame)
     headers = _disambiguated_csv_headers(columns, formatted)
@@ -830,7 +862,7 @@ def write_dataset(
         frame = pd.DataFrame({column: data})
     elif texts is not None:
         frame = data.copy()
-        frame[column] = texts
+        frame.isetitem(_text_column_position(frame.columns, column), texts)
     else:
         frame = data
     extension = Path(path).suffix.lower()
@@ -840,7 +872,7 @@ def write_dataset(
         except RecursionError as exc:
             raise ValueError(_NESTED_DATASET_VALUE) from exc
     else:
-        _require_unique_json_columns(frame.columns, path)
+        keys = _json_column_keys(frame.columns)
         lines = extension == ".jsonl"
         encoder = json.JSONEncoder(
             ensure_ascii=False,
@@ -849,14 +881,16 @@ def write_dataset(
             separators=(",", ":"),
         )
         try:
-            encoded = [
-                encoder.encode(_json_export_value(row)) for row in frame.to_dict(orient="records")
-            ]
+            encoded = []
+            for row in frame.itertuples(index=False, name=None):
+                record = {key: _json_export_value(value) for key, value in zip(keys, row)}
+                encoded.append(encoder.encode(record))
         except RecursionError as exc:
             raise ValueError(_NESTED_DATASET_VALUE) from exc
         except (OverflowError, TypeError) as exc:
             raise ValueError("Dataset value cannot be exported as JSON.") from exc
         text = "".join(f"{row}\n" for row in encoded) if lines else "[" + ",".join(encoded) + "]"
+    require_unicode_text(text, " in dataset export")
     if _return_text:
         return text
     _commit_dataset_text(path, text)

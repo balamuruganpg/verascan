@@ -567,14 +567,13 @@ def test_hunt13_integer_scalar_and_vector_stay_exact(tmp_path):
     )
 
 
-def test_hunt13_unsupported_zero_d_array_raises_value_error_before_open(tmp_path):
+def test_zero_d_datetime_array_exports_in_milliseconds(tmp_path):
     value = np.array(np.datetime64("2000-01-01", "ns"))
     frame = pd.DataFrame({"text": ["alpha"], "meta": [value]})
     path = tmp_path / "rows.json"
     _keep(path)
-    with pytest.raises(ValueError, match="ndarray cannot be exported as JSON"):
-        write_dataset(frame, str(path), column="text")
-    assert path.read_bytes() == b"KEEP"
+    write_dataset(frame, str(path), column="text")
+    _expect(path, [{"text": "alpha", "meta": 946684800000}])
 
 
 def test_hunt13_object_array_decimal_nan_leaves_the_destination(tmp_path):
