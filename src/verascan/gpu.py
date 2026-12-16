@@ -7,6 +7,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
 from tqdm import tqdm
 
 from verascan.audit import AuditReport
@@ -254,7 +255,7 @@ def gpu_audit(
             isinstance(value, bool) or not isinstance(value, int) or value < 1
         ):
             raise ValueError(f"{name} must be a positive integer.")
-    if not 0 <= threshold <= 1:
+    if isinstance(threshold, (bool, np.bool_)) or not 0 <= threshold <= 1:
         raise ValueError("threshold must be between 0 and 1.")
     normalized = normalize_benchmarks(benchmarks)
     info = cuda_info(device)

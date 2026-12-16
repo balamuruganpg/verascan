@@ -66,6 +66,8 @@ def _validate_fuzzy_parameters(threshold: float, num_perm: int) -> None:
         raise TypeError("num_perm must be an integer.")
     if num_perm < 2:
         raise ValueError("Fuzzy matching requires at least two MinHash permutations.")
+    if int(num_perm) > 2**32:
+        raise ValueError("Fuzzy matching supports at most 4294967296 MinHash permutations.")
 
 
 def find_fuzzy_matches(

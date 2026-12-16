@@ -6,7 +6,7 @@ import math
 import re
 import sys
 from collections.abc import Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import NoReturn
@@ -20,7 +20,7 @@ from verascan.report import ContaminationReport, format_contamination_rate
 _USER_ERRORS = (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError)
 _REPORT_SUFFIXES = {".pdf", ".json", ".html"}
 _DECIMAL_DIGITS = r"\d(?:_?\d)*"
-_EVAL_SIZE_NUMBER = re.compile(
+_DECIMAL_NUMBER = re.compile(
     rf"[+-]?(?:{_DECIMAL_DIGITS}(?:\.(?:{_DECIMAL_DIGITS})?)?|\.{_DECIMAL_DIGITS})"
     rf"(?:[eE][+-]?{_DECIMAL_DIGITS})?"
 )
@@ -39,13 +39,21 @@ def _fail(exc: Exception) -> NoReturn:
     raise typer.Exit(code=2) from exc
 
 
-def _require_finite_fail_above(fail_above: float) -> None:
-    if (
-        isinstance(fail_above, bool)
-        or not isinstance(fail_above, (int, float))
-        or not math.isfinite(fail_above)
-    ):
+def _parse_decimal_option(value: str) -> Decimal:
+    literal = value.strip()
+    if _DECIMAL_NUMBER.fullmatch(literal):
+        try:
+            return Decimal(literal)
+        except InvalidOperation:
+            pass
+    return Decimal("NaN")
+
+
+def _parse_fail_above(value: str) -> Decimal:
+    limit = _parse_decimal_option(value)
+    if not math.isfinite(float(limit)):
         raise ValueError("--fail-above must be a finite number.")
+    return limit
 
 
 def _format_gate_percent(value: float) -> str:
@@ -94,10 +102,30 @@ def _distinct_fail_percents(rate: float, fail_above: float) -> tuple[str, str]:
     return f"{rate * 100:.17g}%", f"{fail_above * 100:.17g}%"
 
 
-def _fail_gate(rate: float, fail_above: float) -> None:
-    if not rate > fail_above:
-        return
-    rate_text, threshold_text = _distinct_fail_percents(rate, fail_above)
+def _fail_gate(report: ContaminationReport, fail_above: Decimal) -> None:
+    flagged = len(report.contaminated_indices())
+    rounded_limit = float(fail_above)
+    if fail_above >= 0:
+        if not flagged:
+            return
+        # A nonzero fraction of dataset rows always exceeds a limit below float range.
+        if rounded_limit and Fraction(flagged, report.eval_size) <= fail_above:
+            return
+
+    rate = report.contamination_rate
+    if (rate > rounded_limit and rounded_limit) or fail_above.is_zero():
+        rate_text, threshold_text = _distinct_fail_percents(rate, rounded_limit)
+    else:
+        sign, digits, exponent = fail_above.as_tuple()
+        percent = Decimal((sign, digits, int(exponent) + 2))
+        threshold_text = f"{percent:g}%"
+        rate_text = format_contamination_rate(rate)
+        if flagged and (rate_text.startswith("<") or Decimal(rate_text[:-1]) <= percent):
+            # The displayed rate must still exceed the limit when their floats
+            # coincide. Use enough digits to distinguish the exact fraction.
+            with localcontext() as context:
+                context.prec = max(28, len(digits) + len(str(report.eval_size)) + 2)
+                rate_text = f"{Decimal(flagged * 100) / report.eval_size:g}%"
     typer.secho(
         f"\n✘ FAIL: Contamination rate {rate_text} exceeds threshold {threshold_text}",
         fg=typer.colors.RED,
@@ -106,12 +134,21 @@ def _fail_gate(rate: float, fail_above: float) -> None:
     raise typer.Exit(code=1)
 
 
-def _require_threshold(threshold: float, methods: Sequence[str] = ()) -> None:
-    if not 0 <= threshold <= 1:
+def _parse_threshold(value: str | None, methods: Sequence[str] = ()) -> float:
+    if value is None:
+        return 0.85
+    exact = _parse_decimal_option(value)
+    if not exact.is_finite() or not 0 <= exact <= 1:
         for method in ("fuzzy", "semantic"):
             if method in methods:
                 raise ValueError(f"{method.capitalize()} threshold must be between 0 and 1.")
         raise ValueError("Similarity threshold must be between 0 and 1.")
+    rounded = float(exact)
+    # Keep the engines' usual cutoffs for values such as 0.85. Advance one
+    # float when conversion would turn a stricter cutoff into that same value.
+    if rounded < exact and Decimal(str(rounded)) < exact:
+        return math.nextafter(rounded, math.inf)
+    return rounded
 
 
 def _require_report_suffix(path: str) -> None:
@@ -176,10 +213,12 @@ def check(
         "-m",
         help="Comma-separated detection methods: exact, ngram, fuzzy, semantic.",
     ),
-    threshold: float = typer.Option(0.85, "--threshold", help="Similarity threshold (0-1)."),
+    threshold: str | None = typer.Option(
+        None, "--threshold", help="Similarity threshold (0-1, default: 0.85)."
+    ),
     column: str = typer.Option("text", "--column", "-c", help="Name of the text column."),
-    fail_above: float = typer.Option(
-        1.0,
+    fail_above: str = typer.Option(
+        "1.0",
         "--fail-above",
         help="Exit with code 1 if contamination rate exceeds this (useful for CI).",
     ),
@@ -220,8 +259,8 @@ def check(
     method_list = [m.strip() for m in methods.split(",") if m.strip()]
 
     try:
-        _require_finite_fail_above(fail_above)
-        _require_threshold(threshold, method_list)
+        gate = _parse_fail_above(fail_above)
+        cutoff = _parse_threshold(threshold, method_list)
         validate_output_paths(
             (train, eval),
             {"--output": output, "--output-cleaned": output_cleaned, "--output-json": output_json},
@@ -241,7 +280,7 @@ def check(
             train=train,
             eval=eval,
             methods=method_list,
-            threshold=threshold,
+            threshold=cutoff,
             column=column,
             train_split=train_split,
             eval_split=eval_split,
@@ -260,7 +299,7 @@ def check(
     except _USER_ERRORS as exc:
         _fail(exc)
 
-    _fail_gate(report.contamination_rate, fail_above)
+    _fail_gate(report, gate)
 
 
 @app.command()
@@ -274,7 +313,9 @@ def gpu(
     batch_size: int = typer.Option(
         256, "--batch-size", min=1, help="Embedding/index/search batch size."
     ),
-    threshold: float = typer.Option(0.85, "--threshold", min=0.0, max=1.0),
+    threshold: str | None = typer.Option(
+        None, "--threshold", help="Similarity threshold (0-1, default: 0.85)."
+    ),
     model_name: str = typer.Option("all-MiniLM-L6-v2", "--model-name"),
     max_train: int | None = typer.Option(None, "--max-train", min=1, help="Limit training rows."),
     max_eval: int | None = typer.Option(
@@ -298,7 +339,7 @@ def gpu(
     from verascan.gpu import cuda_info, gpu_audit
 
     try:
-        _require_threshold(threshold)
+        cutoff = _parse_threshold(threshold)
         extension = Path(output).suffix.lower()
         if extension not in {".pdf", ".json", ".html"}:
             raise ValueError("GPU report output must end in .pdf, .json, or .html.")
@@ -318,7 +359,7 @@ def gpu(
             column=column,
             device=device,
             batch_size=batch_size,
-            threshold=threshold,
+            threshold=cutoff,
             model_name=model_name,
             max_train=max_train,
             max_eval=max_eval,
@@ -356,16 +397,21 @@ def dashboard(
 def _parse_eval_size(value: str) -> Decimal | int:
     message = "--eval-size requires a ratio between 0 and 1 or a nonnegative integer row count."
     literal = value.strip()
-    if not _EVAL_SIZE_NUMBER.fullmatch(literal):
+    if not _DECIMAL_NUMBER.fullmatch(literal):
         raise ValueError(message)
-    try:
-        exact = Decimal(literal)
-    except InvalidOperation as exc:
-        raise ValueError(message) from exc
+    coefficient, scientific, exponent = literal.lower().partition("e")
+    if scientific:
+        # Bound the exponent before Decimal combines it with the coefficient.
+        # Beyond this bound, every nonzero value rounds to zero rows or caps at sys.maxsize.
+        limit = len(coefficient) + len(str(sys.maxsize)) + 1
+        bounded = int(max(-limit, min(limit, Decimal(exponent))))
+        exact = Decimal(f"{coefficient}e{bounded}")
+    else:
+        exact = Decimal(coefficient)
 
     if exact.is_finite() and exact >= 0:
         # A plain 1 is a row count. Decimal and exponent spellings up to 1 are ratios.
-        plain_count = "." not in literal and "e" not in literal.lower()
+        plain_count = not scientific and "." not in coefficient
         if not plain_count and exact <= 1:
             return exact
         if exact == exact.to_integral_value():
@@ -399,7 +445,9 @@ def split(
         "-m",
         help="Comma-separated detection methods: exact, ngram, fuzzy, semantic.",
     ),
-    threshold: float = typer.Option(0.85, "--threshold", help="Similarity threshold (0-1)."),
+    threshold: str | None = typer.Option(
+        None, "--threshold", help="Similarity threshold (0-1, default: 0.85)."
+    ),
     column: str = typer.Option("text", "--column", "-c", help="Name of the text column."),
     seed: int = typer.Option(42, "--seed", "-s", help="Random seed for reproducible shuffling."),
     move_to: str = typer.Option(
@@ -414,7 +462,7 @@ def split(
 
     try:
         method_list = _validate_methods([m.strip() for m in methods.split(",") if m.strip()])
-        _require_threshold(threshold, method_list)
+        cutoff = _parse_threshold(threshold, method_list)
         validate_output_paths(
             (input,), {"--output-train": output_train, "--output-eval": output_eval}
         )
@@ -426,7 +474,7 @@ def split(
             payload,
             eval_size=parsed_eval_size,
             methods=method_list,
-            threshold=threshold,
+            threshold=cutoff,
             column=column,
             seed=seed,
             move_to=move_to,
@@ -459,12 +507,14 @@ def audit(
         "-m",
         help="Comma-separated detection methods: exact, ngram, fuzzy, semantic.",
     ),
-    threshold: float = typer.Option(0.85, "--threshold", help="Similarity threshold (0-1)."),
+    threshold: str | None = typer.Option(
+        None, "--threshold", help="Similarity threshold (0-1, default: 0.85)."
+    ),
     column: str = typer.Option(
         "text", "--column", "-c", help="Name of the text column in train data."
     ),
-    fail_above: float = typer.Option(
-        1.0,
+    fail_above: str = typer.Option(
+        "1.0",
         "--fail-above",
         help="Exit with code 1 if contamination rate exceeds this (useful for CI).",
     ),
@@ -511,8 +561,8 @@ def audit(
     method_list = [m.strip() for m in methods.split(",") if m.strip()]
 
     try:
-        _require_finite_fail_above(fail_above)
-        _require_threshold(threshold, method_list)
+        gate = _parse_fail_above(fail_above)
+        cutoff = _parse_threshold(threshold, method_list)
         validate_output_paths((train,), {"--output": output, "--output-json": output_json})
         if output:
             _require_report_suffix(output)
@@ -521,7 +571,7 @@ def audit(
             train=train,
             benchmarks=benchmark_list,
             methods=method_list,
-            threshold=threshold,
+            threshold=cutoff,
             column=column,
             split=split,
             train_split=train_split,
@@ -538,4 +588,4 @@ def audit(
     except _USER_ERRORS as exc:
         _fail(exc)
 
-    _fail_gate(report.contamination_rate, fail_above)
+    _fail_gate(report, gate)

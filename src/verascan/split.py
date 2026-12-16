@@ -211,7 +211,7 @@ def _split_loaded(
         raise TypeError(f"eval_size must be float or int, got {type(eval_size).__name__}")
 
     if "ngram" in methods:
-        _validate_ngram_parameters(ngram_n, ngram_max_count)
+        ngram_n, ngram_max_count = _validate_ngram_parameters(ngram_n, ngram_max_count)
         # This threshold governs the fuzzy residual check for short rows.
         if not {"fuzzy", "semantic"}.intersection(methods):
             _validate_fuzzy_threshold(threshold)

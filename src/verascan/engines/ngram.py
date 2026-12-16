@@ -257,7 +257,7 @@ def _capped_eval_indexes(
     return flagged
 
 
-def _validate_ngram_parameters(n: int, max_count: int) -> None:
+def _validate_ngram_parameters(n: int, max_count: int) -> tuple[int, int]:
     if not isinstance(n, Integral):
         raise TypeError("n must be an integer.")
     if n < 1:
@@ -266,6 +266,7 @@ def _validate_ngram_parameters(n: int, max_count: int) -> None:
         raise TypeError("max_count must be an integer.")
     if max_count < 1:
         raise ValueError(f"max_count must be >= 1, got {max_count}")
+    return int(n), int(max_count)
 
 
 def find_ngram_matches(
@@ -300,9 +301,12 @@ def find_ngram_matches(
     n-gram windows that also appear in that train document's retained set
     (overlap ratio in ``[0, 1]``). Each occurrence counts in this fraction.
     """
-    _validate_ngram_parameters(n, max_count)
+    n, max_count = _validate_ngram_parameters(n, max_count)
+    if isinstance(min_collisions, bool) or not isinstance(min_collisions, Integral):
+        raise TypeError("min_collisions must be an integer.")
     if min_collisions < 1:
         raise ValueError(f"min_collisions must be >= 1, got {min_collisions}")
+    min_collisions = int(min_collisions)
 
     if not eval_texts or len(train_texts) == 0 or max_count == 1:
         return []

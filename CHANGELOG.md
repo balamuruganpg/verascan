@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.9] - 2026-12-16
+
+### Fixed
+
+- JSON and JSONL exports preserve unsigned integers in nested sets and reject
+  underflowing Decimal members before they replace a destination. Report JSON
+  also accepts NumPy scalar thresholds used by the matching engines.
+- The dashboard checks score and fuzzy threshold bounds before rounding JSON
+  numbers and displays a nonzero rate when the contamination rate underflows.
+- The CLI rounds split ratios and caps integer counts even at extreme exponent
+  limits. Thresholds are checked before float conversion, and CI gates compare
+  exact decimal limits with the fraction of flagged examples.
+- Split enforces the MinHash permutation limit for every partition size.
+  N-gram windows accept NumPy integer sizes and require integer collision counts.
+  GPU audit rejects boolean thresholds before probing devices.
+
 ## [0.7.8] - 2026-12-15
 
 ### Fixed

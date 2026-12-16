@@ -19,7 +19,7 @@ import re
 import stat
 import sys
 from collections import Counter
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -203,15 +203,21 @@ def _json_too_deep(location: str) -> ValueError:
     return ValueError(f"Invalid JSON {location}: JSON document is nested too deeply.")
 
 
-def _decode_json_value(value: Any, location: str, *, include_fields: bool = False) -> Any:
+def _decode_json_value(
+    value: Any, location: str, *, include_fields: bool = False, preserve_decimals: bool = False
+) -> Any:
     """Validate every member before duplicate keys can discard a value."""
     try:
-        return _walk_json_value(value, location, include_fields=include_fields)
+        return _walk_json_value(
+            value, location, include_fields=include_fields, preserve_decimals=preserve_decimals
+        )
     except RecursionError as exc:
         raise _json_too_deep(location) from exc
 
 
-def _walk_json_value(value: Any, location: str, *, include_fields: bool) -> Any:
+def _walk_json_value(
+    value: Any, location: str, *, include_fields: bool, preserve_decimals: bool
+) -> Any:
     # Keep one iterator per open container so the depth budget is independent
     # of the Python call stack. Visit members in source order, including duplicates.
     root: list[Any] = []
@@ -243,6 +249,8 @@ def _walk_json_value(value: Any, location: str, *, include_fields: bool) -> Any:
             stack.append((enumerate(item), decoded))
         elif isinstance(item, str):
             require_unicode_text(item, f" {location}")
+        elif isinstance(item, Decimal) and not preserve_decimals:
+            decoded = float(item)
 
         if isinstance(target, list):
             target.append(decoded)
@@ -272,13 +280,17 @@ def _parse_json_int(text: str) -> int | _InvalidJSONConstant:
         return _InvalidJSONConstant("integer literal", "exceeds Python's integer conversion limit")
 
 
-def _parse_json(text: str) -> Any:
+def _parse_json(
+    text: str,
+    *,
+    parse_float: Callable[[str], float | Decimal | _InvalidJSONConstant] = _parse_json_float,
+) -> Any:
     # Retain pairs and invalid numeric literals until the row location is known.
     return json.loads(
         text,
         object_pairs_hook=_JSONObject,
         parse_constant=_InvalidJSONConstant,
-        parse_float=_parse_json_float,
+        parse_float=parse_float,
         parse_int=_parse_json_int,
     )
 
@@ -758,7 +770,7 @@ def _json_temporal(value: np.datetime64 | np.timedelta64) -> int | None:
 
 def _json_export_value(value: Any) -> Any:
     """Convert one value to a JSON scalar, mapping or iterable of array items."""
-    if isinstance(value, (dict, list, tuple, pd.Series, pd.Index)):
+    if isinstance(value, (dict, list, tuple, set, frozenset, pd.Series, pd.Index)):
         return value
     if isinstance(value, np.ndarray):
         if value.dtype.kind in "mM" or value.dtype.names is not None:
@@ -825,7 +837,7 @@ def _encode_json_record(record: dict[str, Any], encoder: json.JSONEncoder) -> st
         if isinstance(value, dict):
             parts.append("{")
             stack.append((enumerate(value.items()), set()))
-        elif isinstance(value, (list, tuple, pd.Series, pd.Index, Iterator)):
+        elif isinstance(value, (list, tuple, set, frozenset, pd.Series, pd.Index, Iterator)):
             parts.append("[")
             stack.append((enumerate((None, child) for child in value), None))
         else:

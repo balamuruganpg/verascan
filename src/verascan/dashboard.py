@@ -7,39 +7,59 @@ import json
 import math
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
-from verascan.loaders import _decode_json_value, _json_too_deep, _parse_json
+from verascan.loaders import (
+    _decode_json_value,
+    _InvalidJSONConstant,
+    _json_too_deep,
+    _parse_json,
+    _parse_json_float,
+)
 from verascan.report import calculate_contamination_rate, contamination_status
 
 
-def report_metrics(data: dict[str, Any]) -> tuple[int, float, str]:
+def report_metrics(data: dict[str, Any]) -> tuple[int, float | Decimal, str]:
     """Calculate report metrics from match rows, including for older exports."""
     matches = data["matches"]
     flagged = len({match["eval_index"] for match in matches})
-    rate = calculate_contamination_rate(flagged, data["eval_size"])
+    rate: float | Decimal = calculate_contamination_rate(flagged, data["eval_size"])
+    if flagged and rate == 0 and data["eval_size"]:
+        rate = Decimal(flagged) / data["eval_size"]
     return flagged, rate, contamination_status(len(matches), rate)
+
+
+def _parse_report_float(literal: str) -> Decimal | _InvalidJSONConstant:
+    value = _parse_json_float(literal)
+    if isinstance(value, _InvalidJSONConstant):
+        return value
+    # A zero significand is valid even with an exponent too large for Decimal.
+    return Decimal(literal) if value else Decimal.from_float(value)
 
 
 def load_report(path: str) -> dict[str, Any]:
     """Read and validate JSON reports, including the 0.5.0 export schema."""
     location = f"in Verascan JSON report '{path}'"
     try:
-        parsed = _parse_json(Path(path).read_text(encoding="utf-8"))
+        parsed = _parse_json(
+            Path(path).read_text(encoding="utf-8"), parse_float=_parse_report_float
+        )
     except (json.JSONDecodeError, UnicodeError) as exc:
         raise ValueError(f"Invalid JSON {location}: {exc}") from exc
     except RecursionError as exc:
         raise _json_too_deep(location) from exc
 
-    data = _decode_json_value(parsed, location, include_fields=True)
+    data = _decode_json_value(parsed, location, include_fields=True, preserve_decimals=True)
     try:
-        return _validate_report(data)
+        _validate_report(data)
     except ValueError as exc:
         raise ValueError(f"Invalid Verascan JSON report '{path}': {exc}") from exc
+    return cast(dict[str, Any], _decode_json_value(parsed, location))
 
 
-def _validate_report(data: Any) -> dict[str, Any]:
+def _validate_report(data: Any) -> None:
     if not isinstance(data, dict):
         raise ValueError("A Verascan report must be a JSON object.")
     for key in ("train_size", "eval_size"):
@@ -60,33 +80,38 @@ def _validate_report(data: Any) -> dict[str, Any]:
             if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < data[size]:
                 raise ValueError(f"Invalid report match '{field}': row index is out of bounds.")
         score = match.get("score")
-        if not isinstance(score, (int, float)) or not -1 <= score <= 1:
+        if isinstance(score, bool) or not isinstance(score, (int, Decimal)) or not -1 <= score <= 1:
             raise ValueError("Invalid report match score: expected a number between -1 and 1.")
         if "raw_score" in match:
             raw = match["raw_score"]
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 <= raw <= 1:
+            if isinstance(raw, bool) or not isinstance(raw, (int, Decimal)) or not 0 <= raw <= 1:
                 raise ValueError(
                     "Invalid report match raw_score: expected a number between 0 and 1."
                 )
         if "benchmark" in match and not isinstance(match["benchmark"], str):
             raise ValueError("Invalid report match benchmark: expected text.")
+    for field in ("methods_used", "benchmarks"):
+        value = data.get(field, [])
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            raise ValueError(f"Invalid report field '{field}': expected a list of names.")
     if "threshold" in data:
         threshold = data["threshold"]
         try:
             finite = (
                 not isinstance(threshold, bool)
-                and isinstance(threshold, (int, float))
+                and isinstance(threshold, (int, Decimal))
                 and math.isfinite(threshold)
             )
         except OverflowError:
             finite = False
         if not finite:
             raise ValueError("Invalid report threshold: expected a finite number.")
-    for field in ("methods_used", "benchmarks"):
-        value = data.get(field, [])
-        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-            raise ValueError(f"Invalid report field '{field}': expected a list of names.")
-    return cast(dict[str, Any], data)
+        # Older semantic reports may contain finite thresholds outside this range.
+        if (
+            "fuzzy" in data.get("methods_used", [])
+            or any(match["method"] == "fuzzy" for match in matches)
+        ) and not 0 <= threshold <= 1:
+            raise ValueError("Invalid report threshold: expected a number between 0 and 1.")
 
 
 def demo_report() -> dict[str, Any]:

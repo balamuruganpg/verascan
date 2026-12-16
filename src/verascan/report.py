@@ -10,9 +10,11 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from jinja2 import Template
 from markupsafe import Markup
@@ -309,7 +311,7 @@ def _word_diff_html(a: str, b: str) -> str:
     return " ".join(parts)
 
 
-def format_contamination_rate(rate: float) -> str:
+def format_contamination_rate(rate: float | Decimal) -> str:
     """Format contamination rate as a percentage string, never showing '0.0%' if rate > 0."""
     if rate <= 0.0:
         return "0.0%"
@@ -331,6 +333,8 @@ def format_contamination_rate(rate: float) -> str:
         val = f"{pct:.{decimals}f}".rstrip("0").rstrip(".")
         if val and float(val) > 0:
             return f"{val}%"
+    if isinstance(pct, Decimal):
+        pct = pct.normalize()
     return f"{pct:.6g}%"
 
 
@@ -339,7 +343,7 @@ def calculate_contamination_rate(flagged: int, eval_size: int) -> float:
     return flagged / eval_size if eval_size else 0.0
 
 
-def contamination_status(total_matches: int, rate: float) -> str:
+def contamination_status(total_matches: int, rate: float | Decimal) -> str:
     """Classify a report using the published Clean, Low and High scale."""
     if not total_matches:
         return "Clean"
@@ -466,11 +470,16 @@ class ContaminationReport:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise the report to a plain dict."""
+        threshold = self.threshold
+        if isinstance(threshold, np.floating):
+            threshold = float(threshold)
+        elif isinstance(threshold, np.integer):
+            threshold = int(threshold)
         return {
             "version": __version__,
             "train_size": self.train_size,
             "eval_size": self.eval_size,
-            "threshold": self.threshold,
+            "threshold": threshold,
             "methods_used": self.methods_used,
             "threshold_methods": threshold_methods(self.methods_used),
             "contamination_rate": self.contamination_rate,
