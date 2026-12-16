@@ -199,6 +199,9 @@ class _InvalidJSONConstant(NamedTuple):
     detail: str = "is not a JSON number"
 
 
+_JSON_FLOAT_UNDERFLOW = "underflows the supported JSON float range"
+
+
 def _json_too_deep(location: str) -> ValueError:
     return ValueError(f"Invalid JSON {location}: JSON document is nested too deeply.")
 
@@ -269,7 +272,7 @@ def _parse_json_float(text: str) -> float | _InvalidJSONConstant:
     if not math.isfinite(value):
         return _InvalidJSONConstant(text, "is not a finite JSON number")
     if value == 0 and any(digit in "123456789" for digit in text.lower().partition("e")[0]):
-        return _InvalidJSONConstant(text, "underflows the supported JSON float range")
+        return _InvalidJSONConstant(text, _JSON_FLOAT_UNDERFLOW)
     return value
 
 
@@ -793,7 +796,10 @@ def _json_export_value(value: Any) -> Any:
     if isinstance(value, date):
         return _json_temporal(np.datetime64(value))
     if isinstance(value, timedelta):
-        return _json_temporal(np.timedelta64(value))
+        milliseconds, remainder = divmod(value, timedelta(milliseconds=1))
+        if remainder:
+            raise ValueError(f"{value!s} is not an exact millisecond value for JSON export.")
+        return milliseconds
     if isinstance(value, Decimal):
         return _json_decimal(value)
     if isinstance(value, (float, np.floating)):

@@ -7,6 +7,7 @@ above the threshold, so it is not used to decide membership.
 
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 from itertools import product
 from numbers import Integral
@@ -56,7 +57,7 @@ def _make_minhash(shingles: set[str], num_perm: int) -> MinHash:
 
 
 def _validate_fuzzy_threshold(threshold: float) -> None:
-    if isinstance(threshold, bool) or not 0 <= threshold <= 1:
+    if isinstance(threshold, (bool, np.bool_)) or not 0 <= threshold <= 1:
         raise ValueError("Fuzzy threshold must be between 0 and 1.")
 
 
@@ -95,6 +96,14 @@ def find_fuzzy_matches(
     _validate_fuzzy_parameters(threshold, num_perm)
     if not train_texts or not eval_texts:
         return []
+
+    comparison_threshold = threshold
+    if isinstance(threshold, np.floating):
+        # The vectorized scores are float64. Use the first float64 that
+        # meets the scalar cutoff, even if NumPy would narrow the cutoff.
+        comparison_threshold = float(threshold)
+        if comparison_threshold < threshold:
+            comparison_threshold = math.nextafter(comparison_threshold, math.inf)
 
     @lru_cache(maxsize=256)
     def signature(reading: str) -> NDArray[np.uint64]:
@@ -162,7 +171,7 @@ def find_fuzzy_matches(
                     scores[train_idx] = max(scores[train_idx], estimate)
                 if scores[train_idx] >= 1.0:
                     break
-        for train_idx in np.flatnonzero(scores >= threshold):
+        for train_idx in np.flatnonzero(scores >= comparison_threshold):
             # ``stored_similarity`` keeps the four-decimal score on the
             # admitting side of ``threshold``. Rounding 0.765625 down to
             # 0.7656 would hide a pair this scan just accepted.

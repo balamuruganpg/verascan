@@ -23,7 +23,8 @@ from verascan._version import __version__
 from verascan.loaders import LoadedEval, write_dataset_rows
 from verascan.normalize import aligned_word_spans, comparison_token, format_compatible
 
-_HIGH_CONTAMINATION_RATE = 0.05
+_HIGH_CONTAMINATION_DECIMAL_RATE = Decimal("0.05")
+_HIGH_CONTAMINATION_RATE = float(_HIGH_CONTAMINATION_DECIMAL_RATE)
 _HTML_OMISSIONS = re.compile(r"[\x00\ud800-\udfff]")
 
 # ---------------------------------------------------------------------------
@@ -311,13 +312,30 @@ def _word_diff_html(a: str, b: str) -> str:
     return " ".join(parts)
 
 
+def _decimal_percent(rate: Decimal) -> Decimal:
+    """Scale a finite rate by 100 without rounding to the Decimal context."""
+    if not rate.is_finite():
+        return rate
+    if rate.is_zero():
+        return Decimal(0).copy_sign(rate)
+    sign, digits, exponent = rate.as_tuple()
+    return Decimal((sign, digits, int(exponent) + 2))
+
+
+def _below_high_contamination_rate(rate: float | Decimal) -> bool:
+    cutoff = (
+        _HIGH_CONTAMINATION_DECIMAL_RATE if isinstance(rate, Decimal) else _HIGH_CONTAMINATION_RATE
+    )
+    return rate < cutoff
+
+
 def format_contamination_rate(rate: float | Decimal) -> str:
     """Format contamination rate as a percentage string, never showing '0.0%' if rate > 0."""
     if rate <= 0.0:
         return "0.0%"
-    pct = rate * 100
+    pct = _decimal_percent(rate) if isinstance(rate, Decimal) else rate * 100
     standard = f"{rate:.1%}"
-    if rate < _HIGH_CONTAMINATION_RATE and standard == "5.0%":
+    if _below_high_contamination_rate(rate) and standard == "5.0%":
         precise = f"{pct:.6f}".rstrip("0").rstrip(".")
         return f"{precise}%" if precise != "5" else "<5.0%"
     # 0.9995 is not the whole evaluation set. One decimal would print 100.0%.
@@ -326,7 +344,8 @@ def format_contamination_rate(rate: float | Decimal) -> str:
             precise = f"{pct:.{decimals}f}".rstrip("0").rstrip(".")
             if precise != "100":
                 return f"{precise}%"
-        return f"{pct:.16g}%"
+        precise = f"{pct:.16g}"
+        return f"{precise}%" if Decimal(precise) < 100 else "<100.0%"
     if standard != "0.0%":
         return standard
     for decimals in (3, 4, 5, 6):
@@ -338,16 +357,19 @@ def format_contamination_rate(rate: float | Decimal) -> str:
     return f"{pct:.6g}%"
 
 
-def calculate_contamination_rate(flagged: int, eval_size: int) -> float:
+def calculate_contamination_rate(flagged: int, eval_size: int) -> float | Decimal:
     """Return the fraction of evaluation examples flagged by any method."""
-    return flagged / eval_size if eval_size else 0.0
+    rate = flagged / eval_size if eval_size else 0.0
+    if flagged and eval_size and rate == 0:
+        return Decimal(flagged) / eval_size
+    return rate
 
 
 def contamination_status(total_matches: int, rate: float | Decimal) -> str:
     """Classify a report using the published Clean, Low and High scale."""
     if not total_matches:
         return "Clean"
-    return "Low" if rate < _HIGH_CONTAMINATION_RATE else "High"
+    return "Low" if _below_high_contamination_rate(rate) else "High"
 
 
 def threshold_methods(methods: Sequence[str]) -> list[str]:
@@ -388,7 +410,7 @@ class ContaminationReport:
     # ---- query helpers -------------------------------------------------- #
 
     def flagged(self, *, min_score: float = 0.0) -> list[MatchRecord]:
-        """Return matches at or above *min_score*, using the raw fuzzy estimate when available."""
+        """Return matches at or above *min_score*, using the unrounded score when available."""
         return [
             m
             for m in self.matches
@@ -401,7 +423,7 @@ class ContaminationReport:
         return len(self.matches)
 
     @property
-    def contamination_rate(self) -> float:
+    def contamination_rate(self) -> float | Decimal:
         """Fraction of eval examples that appear in at least one match."""
         return calculate_contamination_rate(len(self.contaminated_indices()), self.eval_size)
 
@@ -470,9 +492,13 @@ class ContaminationReport:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise the report to a plain dict."""
-        threshold = self.threshold
+        threshold: float | Decimal = self.threshold
         if isinstance(threshold, np.floating):
-            threshold = float(threshold)
+            rounded = float(threshold)
+            if np.isfinite(threshold) and threshold != rounded:
+                threshold = Decimal(str(threshold))
+            else:
+                threshold = rounded
         elif isinstance(threshold, np.integer):
             threshold = int(threshold)
         return {
@@ -504,11 +530,17 @@ class ContaminationReport:
 
     def to_json(self, path: str) -> None:
         """Write the report to a JSON file."""
-        Path(path).write_text(
-            json.dumps(self.to_dict(), indent=2, ensure_ascii=False, allow_nan=False),
-            encoding="utf-8",
-            errors="backslashreplace",
-        )
+        encoder = json.JSONEncoder(indent=2, ensure_ascii=False, allow_nan=False)
+        fields = []
+        for key, value in self.to_dict().items():
+            if isinstance(value, Decimal) and value.is_finite():
+                # Extended cutoffs and tiny rates stay JSON numbers.
+                encoded = str(value)
+            else:
+                encoded = encoder.encode(value).replace("\n", "\n  ")
+            fields.append(f"  {encoder.encode(key)}: {encoded}")
+        rendered = "{\n" + ",\n".join(fields) + "\n}"
+        Path(path).write_text(rendered, encoding="utf-8", errors="backslashreplace")
 
     def to_pdf(self, path: str) -> None:
         """Write a paginated PDF with summary, match table and highlighted differences."""

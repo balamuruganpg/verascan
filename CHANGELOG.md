@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.10] - 2026-12-16
+
+### Fixed
+
+- JSON and JSONL exports convert large Python durations exactly and reject
+  sub-millisecond values.
+- Fuzzy matching honors extended-precision NumPy thresholds and preserves them
+  in report JSON. Fuzzy thresholds and n-gram integer options reject booleans.
+- GPU audit reports preserve unrounded semantic scores for evidence filtering.
+  The dashboard shows legacy negative scores with its default filters.
+- Reports and the dashboard display positive contamination rates below float
+  range. Decimal rates respect the 5% and 100% display boundaries.
+- CLI gate failures show ordered percentages, including finite limits whose
+  percentages exceed float range. Gate and similarity options accept zero
+  significands with oversized scientific exponents.
+
 ## [0.7.9] - 2026-12-16
 
 ### Fixed

@@ -15,7 +15,7 @@ import typer
 
 from verascan._version import __version__
 from verascan.loaders import is_local_source, validate_dataset_output, validate_output_paths
-from verascan.report import ContaminationReport, format_contamination_rate
+from verascan.report import ContaminationReport, _decimal_percent, format_contamination_rate
 
 _USER_ERRORS = (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError)
 _REPORT_SUFFIXES = {".pdf", ".json", ".html"}
@@ -45,7 +45,9 @@ def _parse_decimal_option(value: str) -> Decimal:
         try:
             return Decimal(literal)
         except InvalidOperation:
-            pass
+            coefficient = Decimal(literal.lower().partition("e")[0])
+            if coefficient.is_zero():
+                return coefficient
     return Decimal("NaN")
 
 
@@ -56,76 +58,56 @@ def _parse_fail_above(value: str) -> Decimal:
     return limit
 
 
-def _format_gate_percent(value: float) -> str:
+def _format_gate_percent(value: Decimal) -> str:
     """Format a gate threshold with the same rules as a contamination rate."""
-    if 0.0 <= value <= 1.0:
+    if 0 <= value <= 1:
         return format_contamination_rate(value)
-    return f"{value * 100:.6g}%"
+    return f"{_decimal_percent(value):.6g}%"
 
 
-def _collapsed_percent(value: float, places: int) -> str:
-    """Percent digits taken from the value itself, not from ``value * 100``.
-
-    Multiplying two nearby fractions by 100 can land on one float, so no
-    ``g`` format of the product can tell them apart.
-    """
-    if value == 0.0:
-        return "0%"
-    rendered = Decimal(format(value, ".17g")) * 100
-    text = f"{rendered:.{places}f}".rstrip("0").rstrip(".")
-    return f"{text or '0'}%"
-
-
-def _distinct_fail_percents(rate: float, fail_above: float) -> tuple[str, str]:
-    """Print the rate and the gate as two different percentages.
-
-    The summary format can round both to the same text while the rate is
-    still strictly higher (``33.3%`` and ``33.3%``, or ``0.5%`` and ``0.5%``).
-    Extra significant digits are added until the two shown numbers differ.
-    When ``rate * 100`` and ``gate * 100`` are the same float, the fractions
-    are formatted directly so the percentages still differ.
-    """
+def _distinct_fail_percents(
+    rate: float | Decimal, fail_above: float | Decimal, *, exact_rate: Fraction | None = None
+) -> tuple[str, str]:
+    """Keep the displayed rate strictly above the displayed failing limit."""
+    limit = fail_above if isinstance(fail_above, Decimal) else Decimal(str(fail_above))
     rate_text = format_contamination_rate(rate)
-    threshold_text = _format_gate_percent(fail_above)
-    if rate_text != threshold_text:
+    threshold_text = _format_gate_percent(limit)
+    if (
+        not rate_text.startswith("<")
+        and not threshold_text.startswith("<")
+        and Decimal(rate_text[:-1]) > Decimal(threshold_text[:-1])
+    ):
         return rate_text, threshold_text
-    for digits in range(1, 18):
-        rate_text = f"{rate * 100:.{digits}g}%"
-        threshold_text = f"{fail_above * 100:.{digits}g}%"
-        if rate_text != threshold_text:
-            return rate_text, threshold_text
-    for places in range(0, 24):
-        rate_text = _collapsed_percent(rate, places)
-        threshold_text = _collapsed_percent(fail_above, places)
-        if rate_text != threshold_text:
-            return rate_text, threshold_text
-    return f"{rate * 100:.17g}%", f"{fail_above * 100:.17g}%"
+
+    limit_percent = _decimal_percent(limit)
+    if rate_text.startswith("<") or Decimal(rate_text[:-1]) <= limit_percent:
+        if exact_rate is None:
+            rate_percent = _decimal_percent(Decimal(str(rate)))
+        else:
+            with localcontext() as context:
+                # Enough digits to distinguish the row fraction from the decimal gate.
+                gate_digits = len(limit.as_tuple().digits)
+                denominator_digits = len(str(exact_rate.denominator))
+                context.prec = max(28, gate_digits + denominator_digits + 2)
+                rate_percent = Decimal(exact_rate.numerator * 100) / exact_rate.denominator
+        rate_text = f"{rate_percent:g}%"
+    return rate_text, f"{limit_percent:g}%"
 
 
 def _fail_gate(report: ContaminationReport, fail_above: Decimal) -> None:
     flagged = len(report.contaminated_indices())
-    rounded_limit = float(fail_above)
+    exact_rate = Fraction(flagged, report.eval_size) if flagged else Fraction(0)
     if fail_above >= 0:
         if not flagged:
             return
-        # A nonzero fraction of dataset rows always exceeds a limit below float range.
-        if rounded_limit and Fraction(flagged, report.eval_size) <= fail_above:
+        # Extremely small exponents cannot reach even one row. Avoid expanding
+        # such a limit into an integer ratio for the comparison.
+        if fail_above.adjusted() >= -len(str(report.eval_size)) and exact_rate <= fail_above:
             return
 
-    rate = report.contamination_rate
-    if (rate > rounded_limit and rounded_limit) or fail_above.is_zero():
-        rate_text, threshold_text = _distinct_fail_percents(rate, rounded_limit)
-    else:
-        sign, digits, exponent = fail_above.as_tuple()
-        percent = Decimal((sign, digits, int(exponent) + 2))
-        threshold_text = f"{percent:g}%"
-        rate_text = format_contamination_rate(rate)
-        if flagged and (rate_text.startswith("<") or Decimal(rate_text[:-1]) <= percent):
-            # The displayed rate must still exceed the limit when their floats
-            # coincide. Use enough digits to distinguish the exact fraction.
-            with localcontext() as context:
-                context.prec = max(28, len(digits) + len(str(report.eval_size)) + 2)
-                rate_text = f"{Decimal(flagged * 100) / report.eval_size:g}%"
+    rate_text, threshold_text = _distinct_fail_percents(
+        report.contamination_rate, fail_above, exact_rate=exact_rate
+    )
     typer.secho(
         f"\n✘ FAIL: Contamination rate {rate_text} exceeds threshold {threshold_text}",
         fg=typer.colors.RED,

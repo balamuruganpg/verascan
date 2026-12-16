@@ -195,7 +195,10 @@ else:
                 "Benchmark", benchmarks, default=benchmarks, key="benchmarks"
             )
         with c:
-            min_score = st.slider("Minimum similarity", 0.0, 1.0, 0.0, 0.01, key="score")
+            lower_bound = -1.0 if cutoff_scores.min() < 0 else 0.0
+            min_score = st.slider(
+                "Minimum similarity", lower_bound, 1.0, lower_bound, 0.01, key="score"
+            )
         query = st.text_input(
             "Search text",
             placeholder="Search training and evaluation text…",

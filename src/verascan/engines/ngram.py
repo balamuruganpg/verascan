@@ -258,11 +258,11 @@ def _capped_eval_indexes(
 
 
 def _validate_ngram_parameters(n: int, max_count: int) -> tuple[int, int]:
-    if not isinstance(n, Integral):
+    if isinstance(n, bool) or not isinstance(n, Integral):
         raise TypeError("n must be an integer.")
     if n < 1:
         raise ValueError(f"n must be >= 1, got {n}")
-    if not isinstance(max_count, Integral):
+    if isinstance(max_count, bool) or not isinstance(max_count, Integral):
         raise TypeError("max_count must be an integer.")
     if max_count < 1:
         raise ValueError(f"max_count must be >= 1, got {max_count}")

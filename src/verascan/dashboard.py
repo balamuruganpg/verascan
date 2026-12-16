@@ -7,27 +7,29 @@ import json
 import math
 import subprocess
 import sys
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, cast
 
 from verascan.loaders import (
+    _JSON_FLOAT_UNDERFLOW,
     _decode_json_value,
     _InvalidJSONConstant,
     _json_too_deep,
+    _JSONObject,
     _parse_json,
     _parse_json_float,
 )
 from verascan.report import calculate_contamination_rate, contamination_status
+
+_PRECISE_REPORT_FIELDS = {"threshold", "contamination_rate"}
 
 
 def report_metrics(data: dict[str, Any]) -> tuple[int, float | Decimal, str]:
     """Calculate report metrics from match rows, including for older exports."""
     matches = data["matches"]
     flagged = len({match["eval_index"] for match in matches})
-    rate: float | Decimal = calculate_contamination_rate(flagged, data["eval_size"])
-    if flagged and rate == 0 and data["eval_size"]:
-        rate = Decimal(flagged) / data["eval_size"]
+    rate = calculate_contamination_rate(flagged, data["eval_size"])
     return flagged, rate, contamination_status(len(matches), rate)
 
 
@@ -37,6 +39,17 @@ def _parse_report_float(literal: str) -> Decimal | _InvalidJSONConstant:
         return value
     # A zero significand is valid even with an exponent too large for Decimal.
     return Decimal(literal) if value else Decimal.from_float(value)
+
+
+def _parse_precise_report_field(value: Any) -> Any:
+    if isinstance(value, _InvalidJSONConstant) and value.detail == _JSON_FLOAT_UNDERFLOW:
+        try:
+            exact = Decimal(value.literal)
+        except InvalidOperation:
+            return value
+        if exact > 0:
+            return exact
+    return value
 
 
 def load_report(path: str) -> dict[str, Any]:
@@ -51,12 +64,24 @@ def load_report(path: str) -> dict[str, Any]:
     except RecursionError as exc:
         raise _json_too_deep(location) from exc
 
+    if isinstance(parsed, _JSONObject):
+        parsed = _JSONObject(
+            [
+                (key, _parse_precise_report_field(value) if key in _PRECISE_REPORT_FIELDS else value)
+                for key, value in parsed.pairs
+            ]
+        )
     data = _decode_json_value(parsed, location, include_fields=True, preserve_decimals=True)
     try:
         _validate_report(data)
     except ValueError as exc:
         raise ValueError(f"Invalid Verascan JSON report '{path}': {exc}") from exc
-    return cast(dict[str, Any], _decode_json_value(parsed, location))
+    report = cast(dict[str, Any], _decode_json_value(parsed, location))
+    for key in _PRECISE_REPORT_FIELDS:
+        exact = data.get(key)
+        if isinstance(exact, Decimal) and exact != Decimal(str(report[key])):
+            report[key] = exact
+    return report
 
 
 def _validate_report(data: Any) -> None:

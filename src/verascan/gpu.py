@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -202,16 +203,18 @@ def _gpu_matches(
         for row, (row_scores, row_indices) in enumerate(zip(scores, indices)):
             for raw_score, raw_index in zip(row_scores, row_indices):
                 score, train_index = float(raw_score), int(raw_index)
-                if train_index < 0 or score < threshold:
+                if train_index < 0 or not math.isfinite(score) or score < threshold:
                     continue
+                score = min(score, 1.0)
                 matches.append(
                     MatchRecord(
                         eval_index=offset + row,
                         train_index=train_index,
                         eval_text=eval_texts[offset + row],
                         train_text=train[train_index],
-                        score=stored_similarity(max(-1.0, min(1.0, score)), threshold),
+                        score=stored_similarity(score, threshold),
                         method="semantic",
+                        raw_score=score,
                     )
                 )
     return matches
