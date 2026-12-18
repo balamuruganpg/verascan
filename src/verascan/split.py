@@ -144,6 +144,10 @@ def split(
         Batch size for semantic embeddings.
     num_perm:
         Number of MinHash permutations for fuzzy matching.
+    ngram_n:
+        Word n-gram size for matching and residual diagnostics.
+    ngram_max_count:
+        Training document frequency cap for n-gram matching and residual diagnostics.
     show_progress:
         Whether to display tqdm progress bars during check iterations.
 
@@ -212,11 +216,11 @@ def _split_loaded(
     else:
         raise TypeError(f"eval_size must be float or int, got {type(eval_size).__name__}")
 
-    if "ngram" in methods:
-        ngram_n, ngram_max_count = _validate_ngram_parameters(ngram_n, ngram_max_count)
+    # Residual diagnostics use the n-gram parameters for every method.
+    ngram_n, ngram_max_count = _validate_ngram_parameters(ngram_n, ngram_max_count)
+    if "ngram" in methods and not {"fuzzy", "semantic"}.intersection(methods):
         # This threshold governs the fuzzy residual check for short rows.
-        if not {"fuzzy", "semantic"}.intersection(methods):
-            _validate_fuzzy_threshold(threshold)
+        _validate_fuzzy_threshold(threshold)
     if "fuzzy" in methods:
         _validate_fuzzy_parameters(threshold, num_perm)
     if "semantic" in methods:

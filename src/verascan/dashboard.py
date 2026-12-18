@@ -42,13 +42,13 @@ def _parse_report_float(literal: str) -> Decimal | _InvalidJSONConstant:
     return Decimal(literal) if value else Decimal.from_float(value)
 
 
-def _parse_precise_report_field(value: Any) -> Any:
+def _parse_precise_report_field(key: str, value: Any) -> Any:
     if isinstance(value, _InvalidJSONConstant) and value.detail == _JSON_FLOAT_UNDERFLOW:
         try:
             exact = Decimal(value.literal)
         except InvalidOperation:
             return value
-        if exact > 0:
+        if exact.is_finite() and (key == "threshold" or exact > 0):
             return exact
     return value
 
@@ -68,7 +68,7 @@ def load_report(path: str) -> dict[str, Any]:
     if isinstance(parsed, _JSONObject):
         parsed = _JSONObject(
             [
-                (key, _parse_precise_report_field(value) if key in _PRECISE_REPORT_FIELDS else value)
+                (key, _parse_precise_report_field(key, value) if key in _PRECISE_REPORT_FIELDS else value)
                 for key, value in parsed.pairs
             ]
         )

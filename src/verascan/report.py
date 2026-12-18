@@ -281,11 +281,16 @@ def stored_similarity(score: float, threshold: float) -> float:
     return stored
 
 
+def _is_real_numeric_scalar(value: Any) -> bool:
+    return isinstance(value, (Real, Decimal)) and not isinstance(
+        value, (bool, np.bool_, np.timedelta64)
+    )
+
+
 def validate_similarity_threshold(threshold: float, name: str) -> None:
     """Require a real numeric scalar within the supported similarity range."""
     if (
-        isinstance(threshold, (bool, np.bool_, np.timedelta64))
-        or not isinstance(threshold, (Real, Decimal))
+        not _is_real_numeric_scalar(threshold)
         or (isinstance(threshold, Decimal) and not threshold.is_finite())
         or not 0 <= threshold <= 1
     ):
@@ -462,6 +467,8 @@ class ContaminationReport:
 
     def flagged(self, *, min_score: float = 0.0) -> list[MatchRecord]:
         """Return matches at or above *min_score*, using the unrounded score when available."""
+        if not _is_real_numeric_scalar(min_score):
+            raise ValueError("min_score must be a real numeric scalar.")
         if isinstance(min_score, Decimal):
             min_score = binary64_cutoff(min_score)
         elif isinstance(min_score, Fraction):

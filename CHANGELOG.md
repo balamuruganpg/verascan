@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.15] - 2026-12-18
+
+### Fixed
+
+- Report JSON reloads negative Decimal thresholds below the binary64 range
+  when permitted by the matching methods.
+- Split validates n-gram options used by residual diagnostics for every
+  method and partition size.
+- Match filtering requires real numeric scalar cutoffs, including for empty
+  reports, and supports cutoffs outside the similarity range.
+- Dashboard score bars render precise Decimal scores consistently across
+  caller Decimal precision settings and traps.
+
 ## [0.7.14] - 2026-12-18
 
 ### Fixed
