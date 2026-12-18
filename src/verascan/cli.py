@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 import sys
 from collections.abc import Sequence
@@ -15,7 +14,12 @@ import typer
 
 from verascan._version import __version__
 from verascan.loaders import is_local_source, validate_dataset_output, validate_output_paths
-from verascan.report import ContaminationReport, _decimal_percent, format_contamination_rate
+from verascan.report import (
+    ContaminationReport,
+    _decimal_percent,
+    binary64_cutoff,
+    format_contamination_rate,
+)
 
 _USER_ERRORS = (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError)
 _REPORT_SUFFIXES = {".pdf", ".json", ".html"}
@@ -154,8 +158,8 @@ def _parse_threshold(value: str | None, methods: Sequence[str] = ()) -> float:
     rounded = float(exact)
     # Keep the engines' usual cutoffs for values such as 0.85. Advance one
     # float when conversion would turn a stricter cutoff into that same value.
-    if rounded < exact and Decimal(str(rounded)) != exact:
-        return math.nextafter(rounded, math.inf)
+    if Decimal(str(rounded)) != exact:
+        return binary64_cutoff(exact)
     return rounded
 
 

@@ -176,7 +176,7 @@ def find_fuzzy_matches(
             # admitting side of ``threshold``. Rounding 0.765625 down to
             # 0.7656 would hide a pair this scan just accepted.
             raw_score = float(scores[train_idx])
-            admitted = stored_similarity(raw_score, threshold)
+            admitted = stored_similarity(raw_score, comparison_threshold)
             matches.append(
                 MatchRecord(
                     eval_index=eval_idx,

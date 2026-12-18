@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.13] - 2026-12-18
+
+### Fixed
+
+- Fuzzy match scores remain identical when fractional and high-precision
+  thresholds are exported and replayed.
+- Exact subnormal contamination rates retain Decimal precision even when their
+  binary64 approximation is the smallest normal float.
+- Report JSON preserves the sign of Decimal negative-zero thresholds.
+- Fuzzy, semantic and GPU matching, CLI threshold parsing, and match filtering
+  honor Decimal cutoffs with caller FloatOperation traps enabled.
+- Split rejects boolean evaluation sizes, and GPU auditing accepts genuine
+  NumPy integer counts while continuing to reject booleans and durations.
+
 ## [0.7.12] - 2026-12-18
 
 ### Fixed

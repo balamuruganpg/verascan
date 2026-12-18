@@ -6,6 +6,7 @@ import logging
 import math
 import re
 from collections.abc import Sequence
+from numbers import Integral
 from typing import Any
 
 import numpy as np
@@ -14,7 +15,12 @@ from tqdm import tqdm
 from verascan.audit import AuditReport
 from verascan.benchmarks import load_benchmark, normalize_benchmarks
 from verascan.loaders import DataInput, load_eval_payload, load_texts
-from verascan.report import MatchRecord, stored_similarity, validate_similarity_threshold
+from verascan.report import (
+    MatchRecord,
+    binary64_cutoff,
+    stored_similarity,
+    validate_similarity_threshold,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +79,7 @@ def _gpu_matches(
     threshold: float,
     show_progress: bool,
 ) -> list[MatchRecord]:
+    threshold = binary64_cutoff(threshold)
     try:
         import faiss
         import numpy as np
@@ -255,9 +262,14 @@ def gpu_audit(
         ("max_eval", max_eval),
     ):
         if (name == "batch_size" or value is not None) and (
-            isinstance(value, bool) or not isinstance(value, int) or value < 1
+            isinstance(value, (bool, np.bool_, np.timedelta64))
+            or not isinstance(value, Integral)
+            or value < 1
         ):
             raise ValueError(f"{name} must be a positive integer.")
+    batch_size = int(batch_size)
+    max_train = int(max_train) if max_train is not None else None
+    max_eval = int(max_eval) if max_eval is not None else None
     validate_similarity_threshold(threshold, "threshold")
     normalized = normalize_benchmarks(benchmarks)
     info = cuda_info(device)

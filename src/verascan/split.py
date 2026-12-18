@@ -203,7 +203,7 @@ def _split_loaded(
         if not (0.0 <= eval_size <= 1.0):
             raise ValueError(f"eval_size as float must be between 0.0 and 1.0, got {eval_size}")
         target_eval = int(round(n * eval_size))
-    elif isinstance(eval_size, int):
+    elif isinstance(eval_size, int) and not isinstance(eval_size, bool):
         if eval_size < 0:
             raise ValueError(f"eval_size as integer cannot be negative, got {eval_size}")
         target_eval = min(eval_size, n)

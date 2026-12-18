@@ -264,12 +264,15 @@ def stored_similarity(score: float, threshold: float) -> float:
     - if that adjustment would itself be a manufactured 1, store *score*
       unchanged so ``flagged(min_score=threshold)`` still contains the pair.
     """
+    # The effective cutoff is also used for admission and Fraction exports.
+    # Equivalent cutoffs must produce identical stored scores on replay.
+    threshold = binary64_cutoff(threshold)
     clamped = max(-1.0, min(1.0, float(score)))
     stored = round(clamped, 4)
     if clamped < 1.0 and stored >= 1.0:
         stored = 0.9999
     if stored < threshold:
-        bumped = math.floor(float(threshold) * 10000 + 1) / 10000
+        bumped = math.floor(threshold * 10000 + 1) / 10000
         if bumped > 1.0:
             bumped = 1.0
         if (bumped >= 1.0 and clamped < 1.0) or bumped < threshold:
@@ -289,10 +292,13 @@ def validate_similarity_threshold(threshold: float, name: str) -> None:
         raise ValueError(f"{name} must be between 0 and 1.")
 
 
-def binary64_cutoff(threshold: float) -> float:
+def binary64_cutoff(threshold: float | Decimal | Fraction) -> float:
     """Return the smallest binary64 score that meets a numeric cutoff."""
     rounded = float(threshold)
-    return math.nextafter(rounded, math.inf) if rounded < threshold else rounded
+    # Explicit conversion keeps the comparison exact even when the caller
+    # traps implicit Decimal/float operations.
+    comparison = Decimal.from_float(rounded) if isinstance(threshold, Decimal) else rounded
+    return math.nextafter(rounded, math.inf) if comparison < threshold else rounded
 
 
 def format_match_score(
@@ -392,7 +398,13 @@ def format_contamination_rate(rate: float | Decimal) -> str:
 def calculate_contamination_rate(flagged: int, eval_size: int) -> float | Decimal:
     """Return the fraction of evaluation examples flagged by any method."""
     rate = flagged / eval_size if eval_size else 0.0
-    if flagged and eval_size and rate < sys.float_info.min:
+    # An exact subnormal fraction can round up to the smallest normal float.
+    if (
+        flagged
+        and eval_size
+        and rate <= sys.float_info.min
+        and Fraction(flagged, eval_size) < sys.float_info.min
+    ):
         # Use the usual 28 digits of precision even when a caller has set
         # narrower exponent limits, reduced precision or enabled traps.
         context = Context(prec=28, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[])
@@ -446,6 +458,8 @@ class ContaminationReport:
 
     def flagged(self, *, min_score: float = 0.0) -> list[MatchRecord]:
         """Return matches at or above *min_score*, using the unrounded score when available."""
+        if isinstance(min_score, Decimal):
+            min_score = binary64_cutoff(min_score)
         return [
             m
             for m in self.matches
@@ -585,6 +599,9 @@ class ContaminationReport:
             if isinstance(value, Decimal) and value.is_finite():
                 # Extended cutoffs and tiny rates stay JSON numbers.
                 encoded = str(value)
+                if encoded == "-0":
+                    # JSON integer decoding would discard the sign of zero.
+                    encoded = "-0.0"
             else:
                 encoded = encoder.encode(value).replace("\n", "\n  ")
             fields.append(f"  {encoder.encode(key)}: {encoded}")
