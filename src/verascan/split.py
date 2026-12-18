@@ -9,6 +9,7 @@ from __future__ import annotations
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -202,7 +203,8 @@ def _split_loaded(
     if isinstance(eval_size, float):
         if not (0.0 <= eval_size <= 1.0):
             raise ValueError(f"eval_size as float must be between 0.0 and 1.0, got {eval_size}")
-        target_eval = int(round(n * eval_size))
+        # Round the exact product to avoid creating a spurious half-row tie.
+        target_eval = round(n * Fraction(eval_size))
     elif isinstance(eval_size, int) and not isinstance(eval_size, bool):
         if eval_size < 0:
             raise ValueError(f"eval_size as integer cannot be negative, got {eval_size}")

@@ -5,7 +5,16 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Sequence
-from decimal import MAX_EMAX, MIN_ETINY, Decimal, InvalidOperation, localcontext
+from decimal import (
+    MAX_EMAX,
+    MIN_EMIN,
+    MIN_ETINY,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    InvalidOperation,
+    localcontext,
+)
 from fractions import Fraction
 from pathlib import Path
 from typing import NoReturn
@@ -46,24 +55,34 @@ def _fail(exc: Exception) -> NoReturn:
 def _parse_decimal_option(value: str) -> tuple[Decimal, str | None]:
     literal = value.strip()
     if _DECIMAL_NUMBER.fullmatch(literal):
-        try:
-            return Decimal(literal), None
-        except InvalidOperation:
-            coefficient_text, _, exponent_text = literal.lower().partition("e")
-            coefficient = Decimal(coefficient_text)
-            if coefficient.is_zero():
-                return coefficient, None
-            if exponent_text and Decimal(exponent_text) < 0:
-                # Below Decimal's own exponent range, only the sign and the
-                # distinction from zero affect a binary64 cutoff or row gate.
-                # Keep the original magnitude for a failing gate's diagnostic.
-                mantissa, _, shift = f"{coefficient:.5e}".partition("e")
-                with localcontext() as context:
+        # Construction must signal an unrepresentable exponent, regardless of
+        # the caller's traps. Keep the fallback arithmetic independent as well.
+        with localcontext(
+            Context(
+                prec=28,
+                rounding=ROUND_HALF_EVEN,
+                Emin=MIN_EMIN,
+                Emax=MAX_EMAX,
+                traps=[InvalidOperation],
+            )
+        ) as context:
+            try:
+                return Decimal(literal), None
+            except InvalidOperation:
+                coefficient_text, _, exponent_text = literal.lower().partition("e")
+                coefficient = Decimal(coefficient_text)
+                if coefficient.is_zero():
+                    return coefficient, None
+                if exponent_text and Decimal(exponent_text) < 0:
+                    # Below Decimal's own exponent range, only the sign and the
+                    # distinction from zero affect a binary64 cutoff or row gate.
+                    # Keep the original magnitude for a failing gate's diagnostic.
+                    mantissa, _, shift = f"{coefficient:.5e}".partition("e")
                     context.prec = len(exponent_text) + len(shift) + 2
                     exponent = Decimal(exponent_text) + Decimal(shift) + 2
-                percent = f"{mantissa.rstrip('0').rstrip('.')}e{exponent:f}%"
-                bounded = Decimal((int(coefficient.is_signed()), (1,), MIN_ETINY))
-                return bounded, percent
+                    percent = f"{mantissa.rstrip('0').rstrip('.')}e{exponent:f}%"
+                    bounded = Decimal((int(coefficient.is_signed()), (1,), MIN_ETINY))
+                    return bounded, percent
     return Decimal("NaN"), None
 
 
@@ -109,12 +128,19 @@ def _distinct_fail_percents(
         if exact_rate is None:
             rate_percent = _decimal_percent(Decimal(str(rate)))
         else:
-            with localcontext() as context:
-                # Enough digits to distinguish the row fraction from the decimal gate.
-                gate_digits = len(limit.as_tuple().digits)
-                denominator_digits = len(str(exact_rate.denominator))
-                context.prec = max(28, gate_digits + denominator_digits + 2)
-                rate_percent = Decimal(exact_rate.numerator * 100) / exact_rate.denominator
+            # Enough digits to distinguish the row fraction from the decimal gate.
+            gate_digits = len(limit.as_tuple().digits)
+            denominator_digits = len(str(exact_rate.denominator))
+            context = Context(
+                prec=max(28, gate_digits + denominator_digits + 2),
+                rounding=ROUND_HALF_EVEN,
+                Emin=MIN_EMIN,
+                Emax=MAX_EMAX,
+                traps=[],
+            )
+            rate_percent = context.divide(
+                Decimal(exact_rate.numerator * 100), Decimal(exact_rate.denominator)
+            )
         rate_text = f"{rate_percent:g}%"
     return rate_text, f"{limit_percent:g}%"
 
@@ -156,9 +182,11 @@ def _parse_threshold(value: str | None, methods: Sequence[str] = ()) -> float:
                 raise ValueError(f"{method.capitalize()} threshold must be between 0 and 1.")
         raise ValueError("Similarity threshold must be between 0 and 1.")
     rounded = float(exact)
-    # Keep the engines' usual cutoffs for values such as 0.85. Advance one
-    # float when conversion would turn a stricter cutoff into that same value.
-    if Decimal(str(rounded)) != exact:
+    spelling = Decimal(str(rounded))
+    # Preserve ordinary decimal cutoffs such as 0.85. Beyond binary64's
+    # guaranteed decimal precision, even its shortest spelling may be stricter
+    # than the actual float, so compare against the exact binary64 value.
+    if spelling != exact or len(spelling.as_tuple().digits) > sys.float_info.dig:
         return binary64_cutoff(exact)
     return rounded
 

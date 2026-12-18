@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.14] - 2026-12-18
+
+### Fixed
+
+- High-precision CLI thresholds respect exact decimal cutoffs even when a
+  lower binary64 score has the same shortest decimal spelling.
+- Fractions backed by NumPy integers preserve matching, filtering, and exported
+  cutoffs without fixed-width arithmetic overflow.
+- Split rounds evaluation ratios using the exact float value, avoiding false
+  half-row ties from intermediate multiplication.
+- Extreme CLI scientific thresholds and recurring contamination gate diagnostics
+  work independently of the caller's Decimal exponent limits and traps.
+
 ## [0.7.13] - 2026-12-18
 
 ### Fixed

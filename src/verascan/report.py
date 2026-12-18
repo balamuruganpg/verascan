@@ -294,6 +294,10 @@ def validate_similarity_threshold(threshold: float, name: str) -> None:
 
 def binary64_cutoff(threshold: float | Decimal | Fraction) -> float:
     """Return the smallest binary64 score that meets a numeric cutoff."""
+    if isinstance(threshold, Fraction):
+        # Some integer scalars retain their fixed-width types inside a Fraction.
+        # Use Python integers for conversion and exact cross-multiplication.
+        threshold = Fraction(int(threshold.numerator), int(threshold.denominator))
     rounded = float(threshold)
     # Explicit conversion keeps the comparison exact even when the caller
     # traps implicit Decimal/float operations.
@@ -460,6 +464,8 @@ class ContaminationReport:
         """Return matches at or above *min_score*, using the unrounded score when available."""
         if isinstance(min_score, Decimal):
             min_score = binary64_cutoff(min_score)
+        elif isinstance(min_score, Fraction):
+            min_score = Fraction(int(min_score.numerator), int(min_score.denominator))
         return [
             m
             for m in self.matches
