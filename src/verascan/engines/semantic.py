@@ -15,10 +15,9 @@ import math
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from decimal import Decimal
 from functools import lru_cache
 from itertools import accumulate, groupby
-from numbers import Integral, Real
+from numbers import Integral
 from typing import Any
 
 import numpy as np
@@ -26,7 +25,12 @@ from tqdm import tqdm
 
 import verascan._env  # noqa: F401
 from verascan.normalize import space_identifier_separators
-from verascan.report import MatchRecord, binary64_cutoff, stored_similarity
+from verascan.report import (
+    MatchRecord,
+    binary64_cutoff,
+    stored_similarity,
+    validate_similarity_threshold,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -115,13 +119,7 @@ _MAX_TRAILING_COMMENT_WORDS = 2
 
 def _validate_semantic_parameters(threshold: float, batch_size: int) -> None:
     """Validate the options for cosine similarity and encoding before importing extras."""
-    if (
-        isinstance(threshold, (bool, np.bool_, np.timedelta64))
-        or not isinstance(threshold, (Real, Decimal))
-        or (isinstance(threshold, Decimal) and not threshold.is_finite())
-        or not 0.0 <= threshold <= 1.0
-    ):
-        raise ValueError("Semantic threshold must be between 0 and 1.")
+    validate_similarity_threshold(threshold, "Semantic threshold")
     if isinstance(batch_size, (bool, np.bool_, np.timedelta64)) or not isinstance(batch_size, Integral):
         raise TypeError("batch_size must be an integer.")
     if batch_size < 1:

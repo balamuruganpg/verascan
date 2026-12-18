@@ -25,7 +25,12 @@ from verascan.normalize import (
     require_unicode_text,
     space_identifier_separators,
 )
-from verascan.report import MatchRecord, binary64_cutoff, stored_similarity
+from verascan.report import (
+    MatchRecord,
+    binary64_cutoff,
+    stored_similarity,
+    validate_similarity_threshold,
+)
 
 _SHINGLE_SIZE = 5  # character n-gram length
 
@@ -56,8 +61,7 @@ def _make_minhash(shingles: set[str], num_perm: int) -> MinHash:
 
 
 def _validate_fuzzy_threshold(threshold: float) -> None:
-    if isinstance(threshold, (bool, np.bool_)) or not 0 <= threshold <= 1:
-        raise ValueError("Fuzzy threshold must be between 0 and 1.")
+    validate_similarity_threshold(threshold, "Fuzzy threshold")
 
 
 def _validate_fuzzy_parameters(threshold: float, num_perm: int) -> None:

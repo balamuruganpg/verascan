@@ -80,9 +80,11 @@ def load_report(path: str) -> dict[str, Any]:
     report = cast(dict[str, Any], _decode_json_value(parsed, location))
     for key in _PRECISE_REPORT_FIELDS:
         exact = data.get(key)
-        if isinstance(exact, Decimal) and (
+        if key == "threshold" and exact is not None and data.get("threshold_type") == "decimal":
+            report[key] = Decimal(exact)
+        elif isinstance(exact, Decimal) and (
             exact != Decimal(str(report[key]))
-            or (key == "contamination_rate" and 0 < exact < sys.float_info.min)
+            or (key == "contamination_rate" and 0 < exact < Decimal.from_float(sys.float_info.min))
         ):
             report[key] = exact
     for match, exact_match in zip(report["matches"], data["matches"]):

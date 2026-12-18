@@ -818,7 +818,9 @@ def _json_export_value(value: Any) -> Any:
     if value is pd.NaT:
         return None
     if isinstance(value, datetime) and value.utcoffset() is not None:
-        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        # Subtract the UTC epoch directly, including instants just outside
+        # Python's representable datetime years after timezone adjustment.
+        return _json_export_value(value - datetime(1970, 1, 1, tzinfo=timezone.utc))
     if isinstance(value, date):
         return _json_temporal(np.datetime64(value))
     if isinstance(value, timedelta):

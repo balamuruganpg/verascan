@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import math
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from verascan._version import __version__
 from verascan.dashboard import demo_report, load_report, report_metrics
 from verascan.dashboard_style import dashboard_css, match_table_html, theme_palette
 from verascan.report import (
+    _decimal_percent,
     _word_diff_html,
     format_contamination_rate,
     format_match_score,
@@ -57,13 +59,14 @@ columns = [
     "eval_text",
     "train_text",
 ]
-frame = pd.DataFrame(data["matches"]).reindex(columns=columns)
+frame = pd.DataFrame(data["matches"], columns=columns, dtype=object)
 frame["benchmark"] = frame["benchmark"].fillna("custom")
 cutoff_scores = pd.Series(
     [match.get("raw_score", match["score"]) for match in data["matches"]], dtype=object
 )
 flagged, rate, status = report_metrics(data)
 rate_label = format_contamination_rate(rate)
+rate_percent = _decimal_percent(rate) if isinstance(rate, Decimal) else rate * 100
 tone = status.lower()
 methods = list(dict.fromkeys(data.get("methods_used", []) + frame["method"].tolist()))
 criteria = matching_criteria(methods, data["threshold"]) if "threshold" in data else []
@@ -110,7 +113,7 @@ st.html(f"""
 {"".join(f"<span>{html.escape(label)}: {html.escape(value)}</span>" for label, value in criteria)}</div></div>
 <div class="vs-rate{" vs-rate-precise" if len(rate_label) > 7 else ""}"><div class="vs-eyebrow">CONTAMINATION RATE</div><strong>{rate_label}</strong>
 <span>{flagged:,} / {data["eval_size"]:,} evaluation examples</span>
-<div class="vs-rate-track" aria-hidden="true"><i style="width:{min(100, rate * 100)}%"></i></div></div></section>
+<div class="vs-rate-track" aria-hidden="true"><i style="width:{min(100, rate_percent)}%"></i></div></div></section>
 """)
 
 with st.container(horizontal=True, key="metrics"):
@@ -207,10 +210,14 @@ else:
             key="query",
             icon=":material/search:",
         )
+    # The slider and the displayed float scores use decimal spellings.
+    # Compare in that numeric representation while retaining exact imported scores.
+    minimum = Decimal(str(min_score))
+    admitted = cutoff_scores.map(lambda score: Decimal(str(score)) >= minimum)
     filtered = frame.loc[
         frame["method"].isin(selected_methods)
         & frame["benchmark"].isin(selected_benchmarks)
-        & (cutoff_scores >= min_score)
+        & admitted
     ]
     if query:
         filtered = filtered.loc[

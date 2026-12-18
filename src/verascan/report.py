@@ -11,8 +11,9 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, localcontext
 from fractions import Fraction
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -277,6 +278,17 @@ def stored_similarity(score: float, threshold: float) -> float:
     return stored
 
 
+def validate_similarity_threshold(threshold: float, name: str) -> None:
+    """Require a real numeric scalar within the supported similarity range."""
+    if (
+        isinstance(threshold, (bool, np.bool_, np.timedelta64))
+        or not isinstance(threshold, (Real, Decimal))
+        or (isinstance(threshold, Decimal) and not threshold.is_finite())
+        or not 0 <= threshold <= 1
+    ):
+        raise ValueError(f"{name} must be between 0 and 1.")
+
+
 def binary64_cutoff(threshold: float) -> float:
     """Return the smallest binary64 score that meets a numeric cutoff."""
     rounded = float(threshold)
@@ -343,28 +355,30 @@ def _below_high_contamination_rate(rate: float | Decimal) -> bool:
 
 def format_contamination_rate(rate: float | Decimal) -> str:
     """Format contamination rate as a percentage string, never showing '0.0%' if rate > 0."""
-    if rate <= 0.0:
+    if rate <= 0:
         return "0.0%"
     pct = _decimal_percent(rate) if isinstance(rate, Decimal) else rate * 100
-    standard = f"{rate:.1%}"
-    if _below_high_contamination_rate(rate) and standard == "5.0%":
-        precise = f"{pct:.6f}".rstrip("0").rstrip(".")
-        return f"{precise}%" if precise != "5" else "<5.0%"
-    # 0.9995 is not the whole evaluation set. One decimal would print 100.0%.
-    if rate < 1.0 and standard == "100.0%":
-        for decimals in range(2, 16):
-            precise = f"{pct:.{decimals}f}".rstrip("0").rstrip(".")
-            if precise != "100":
-                return f"{precise}%"
-        precise = f"{pct:.16g}"
-        return f"{precise}%" if Decimal(precise) < 100 else "<100.0%"
-    if standard != "0.0%":
-        return standard
-    for decimals in (3, 4, 5, 6):
-        val = f"{pct:.{decimals}f}".rstrip("0").rstrip(".")
-        if val and float(val) > 0:
-            return f"{val}%"
-    rendered = f"{pct:.6g}"
+    with localcontext() as context:
+        context.rounding = ROUND_HALF_EVEN
+        standard = f"{rate:.1%}"
+        if _below_high_contamination_rate(rate) and standard == "5.0%":
+            precise = f"{pct:.6f}".rstrip("0").rstrip(".")
+            return f"{precise}%" if precise != "5" else "<5.0%"
+        # 0.9995 is not the whole evaluation set. One decimal would print 100.0%.
+        if rate < 1 and standard == "100.0%":
+            for decimals in range(2, 16):
+                precise = f"{pct:.{decimals}f}".rstrip("0").rstrip(".")
+                if precise != "100":
+                    return f"{precise}%"
+            precise = f"{pct:.16g}"
+            return f"{precise}%" if Decimal(precise) < 100 else "<100.0%"
+        if standard != "0.0%":
+            return standard
+        for decimals in (3, 4, 5, 6):
+            val = f"{pct:.{decimals}f}".rstrip("0").rstrip(".")
+            if val and float(val) > 0:
+                return f"{val}%"
+        rendered = f"{pct:.6g}"
     if isinstance(pct, Decimal):
         # Strip redundant decimal zeros without applying the ambient context's
         # exponent limits, which can round a strictly positive value to zero.
@@ -379,7 +393,10 @@ def calculate_contamination_rate(flagged: int, eval_size: int) -> float | Decima
     """Return the fraction of evaluation examples flagged by any method."""
     rate = flagged / eval_size if eval_size else 0.0
     if flagged and eval_size and rate < sys.float_info.min:
-        return Decimal(flagged) / eval_size
+        # Use the usual 28 digits of precision even when a caller has set
+        # narrower exponent limits, reduced precision or enabled traps.
+        context = Context(prec=28, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[])
+        return context.divide(Decimal(flagged), Decimal(eval_size))
     return rate
 
 
@@ -535,6 +552,9 @@ class ContaminationReport:
             "train_size": self.train_size,
             "eval_size": self.eval_size,
             "threshold": threshold,
+            # Decimal and float cutoffs can share the same JSON spelling
+            # while admitting different binary64 scores.
+            **({"threshold_type": "decimal"} if isinstance(threshold, Decimal) else {}),
             "methods_used": self.methods_used,
             "threshold_methods": threshold_methods(self.methods_used),
             "contamination_rate": self.contamination_rate,
@@ -617,7 +637,11 @@ class ContaminationReport:
             criteria=self.matching_criteria,
             flagged_examples=len(self.contaminated_indices()),
             contamination_pct=format_contamination_rate(report["contamination_rate"]),
-            contamination_pct_raw=report["contamination_rate"] * 100,
+            contamination_pct_raw=(
+                _decimal_percent(report["contamination_rate"])
+                if isinstance(report["contamination_rate"], Decimal)
+                else report["contamination_rate"] * 100
+            ),
             timestamp=timestamp,
             version=__version__,
         )

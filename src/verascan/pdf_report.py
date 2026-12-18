@@ -348,6 +348,7 @@ def write_pdf(report: ContaminationReport, path: str) -> None:
             for k, v in summary
         ],
         colWidths=[175, doc.width - 175],
+        splitInRow=1,
     )
     table.setStyle(
         TableStyle(
@@ -395,7 +396,9 @@ def write_pdf(report: ContaminationReport, path: str) -> None:
                     )
                 ]
             )
-        table = LongTable(rows, repeatRows=1, colWidths=[36, 57, 63, 80, doc.width - 364, 128])
+        table = LongTable(
+            rows, repeatRows=1, colWidths=[36, 57, 63, 80, doc.width - 364, 128], splitInRow=1
+        )
         table.setStyle(
             TableStyle(
                 [

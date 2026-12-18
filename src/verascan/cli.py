@@ -6,7 +6,7 @@ import math
 import re
 import sys
 from collections.abc import Sequence
-from decimal import MIN_ETINY, Decimal, InvalidOperation, localcontext
+from decimal import MAX_EMAX, MIN_ETINY, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import NoReturn
@@ -65,7 +65,7 @@ def _parse_decimal_option(value: str) -> tuple[Decimal, str | None]:
 
 def _parse_fail_above(value: str) -> tuple[Decimal, str | None]:
     limit, extreme_percent = _parse_decimal_option(value)
-    if not math.isfinite(float(limit)):
+    if not limit.is_finite():
         raise ValueError("--fail-above must be a finite number.")
     return limit, extreme_percent
 
@@ -74,6 +74,11 @@ def _format_gate_percent(value: Decimal) -> str:
     """Format a gate threshold with the same rules as a contamination rate."""
     if 0 <= value <= 1:
         return format_contamination_rate(value)
+    if value.adjusted() > MAX_EMAX - 2:
+        # The limit is finite but its percentage may exceed Decimal's own
+        # exponent range. Shift the exponent in its scientific spelling.
+        mantissa, _, exponent = f"{value:.6g}".partition("e")
+        return f"{mantissa}e+{int(exponent) + 2}%"
     return f"{_decimal_percent(value):.6g}%"
 
 
@@ -84,6 +89,10 @@ def _distinct_fail_percents(
     limit = fail_above if isinstance(fail_above, Decimal) else Decimal(str(fail_above))
     rate_text = format_contamination_rate(rate)
     threshold_text = _format_gate_percent(limit)
+    # Rounding a percentage at the exponent boundary can also make its
+    # printed exponent too large for Decimal to parse back.
+    if limit < 0 and limit.adjusted() >= MAX_EMAX - 2:
+        return rate_text, threshold_text
     if (
         not rate_text.startswith("<")
         and not threshold_text.startswith("<")
@@ -112,7 +121,7 @@ def _fail_gate(
     flagged = len(report.contaminated_indices())
     exact_rate = Fraction(flagged, report.eval_size) if flagged else Fraction(0)
     if fail_above >= 0:
-        if not flagged:
+        if not flagged or fail_above >= 1:
             return
         # Extremely small exponents cannot reach even one row. Avoid expanding
         # such a limit into an integer ratio for the comparison.
@@ -145,7 +154,7 @@ def _parse_threshold(value: str | None, methods: Sequence[str] = ()) -> float:
     rounded = float(exact)
     # Keep the engines' usual cutoffs for values such as 0.85. Advance one
     # float when conversion would turn a stricter cutoff into that same value.
-    if rounded < exact and Decimal(str(rounded)) < exact:
+    if rounded < exact and Decimal(str(rounded)) != exact:
         return math.nextafter(rounded, math.inf)
     return rounded
 

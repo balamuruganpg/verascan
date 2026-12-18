@@ -14,7 +14,7 @@ from tqdm import tqdm
 from verascan.audit import AuditReport
 from verascan.benchmarks import load_benchmark, normalize_benchmarks
 from verascan.loaders import DataInput, load_eval_payload, load_texts
-from verascan.report import MatchRecord, stored_similarity
+from verascan.report import MatchRecord, stored_similarity, validate_similarity_threshold
 
 logger = logging.getLogger(__name__)
 
@@ -254,12 +254,11 @@ def gpu_audit(
         ("max_train", max_train),
         ("max_eval", max_eval),
     ):
-        if value is not None and (
+        if (name == "batch_size" or value is not None) and (
             isinstance(value, bool) or not isinstance(value, int) or value < 1
         ):
             raise ValueError(f"{name} must be a positive integer.")
-    if isinstance(threshold, (bool, np.bool_)) or not 0 <= threshold <= 1:
-        raise ValueError("threshold must be between 0 and 1.")
+    validate_similarity_threshold(threshold, "threshold")
     normalized = normalize_benchmarks(benchmarks)
     info = cuda_info(device)
 

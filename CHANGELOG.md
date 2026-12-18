@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.12] - 2026-12-18
+
+### Fixed
+
+- Report JSON preserves Decimal similarity cutoffs and their matching behavior.
+  CLI high-precision thresholds preserve explicitly stricter cutoffs.
+- Fuzzy and GPU matching require real scalar thresholds. GPU batches require a
+  positive integer size before device initialization.
+- JSON and JSONL exports preserve exact millisecond datetimes at timezone-adjusted
+  year boundaries.
+- Subnormal contamination rates retain precision under caller Decimal contexts.
+  Dashboard filtering respects displayed numeric scores and preserves large row indices.
+- PDF configuration and match-index tables paginate long individual rows.
+- CLI gates accept finite Decimal limits beyond the binary64 range.
+
 ## [0.7.11] - 2026-12-18
 
 ### Fixed
