@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import os
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -233,7 +234,7 @@ def write_pdf(report: ContaminationReport, path: str) -> None:
         )
     )
     doc = SimpleDocTemplate(
-        path,
+        os.fspath(path) if isinstance(path, os.PathLike) else path,
         pagesize=A4,
         rightMargin=44,
         leftMargin=44,
@@ -288,6 +289,7 @@ def write_pdf(report: ContaminationReport, path: str) -> None:
         ],
         colWidths=[doc.width - rate_column, rate_column],
         cornerRadii=[12, 12, 12, 12],
+        splitInRow=1,
     )
     cover.setStyle(
         TableStyle(
@@ -313,6 +315,7 @@ def write_pdf(report: ContaminationReport, path: str) -> None:
             ]
         ],
         colWidths=[doc.width / 3] * 3,
+        splitInRow=1,
     )
     metrics.setStyle(
         TableStyle(

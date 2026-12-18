@@ -23,6 +23,7 @@ from verascan.loaders import (
 from verascan.report import calculate_contamination_rate, contamination_status
 
 _PRECISE_REPORT_FIELDS = {"threshold", "contamination_rate"}
+_PRECISE_MATCH_FIELDS = {"score", "raw_score"}
 
 
 def report_metrics(data: dict[str, Any]) -> tuple[int, float | Decimal, str]:
@@ -79,8 +80,16 @@ def load_report(path: str) -> dict[str, Any]:
     report = cast(dict[str, Any], _decode_json_value(parsed, location))
     for key in _PRECISE_REPORT_FIELDS:
         exact = data.get(key)
-        if isinstance(exact, Decimal) and exact != Decimal(str(report[key])):
+        if isinstance(exact, Decimal) and (
+            exact != Decimal(str(report[key]))
+            or (key == "contamination_rate" and 0 < exact < sys.float_info.min)
+        ):
             report[key] = exact
+    for match, exact_match in zip(report["matches"], data["matches"]):
+        for key in _PRECISE_MATCH_FIELDS:
+            exact = exact_match.get(key)
+            if isinstance(exact, Decimal) and exact != Decimal(str(match[key])):
+                match[key] = exact
     return report
 
 

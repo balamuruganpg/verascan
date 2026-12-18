@@ -6,7 +6,7 @@ import math
 import re
 import sys
 from collections.abc import Sequence
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import MIN_ETINY, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import NoReturn
@@ -39,23 +39,35 @@ def _fail(exc: Exception) -> NoReturn:
     raise typer.Exit(code=2) from exc
 
 
-def _parse_decimal_option(value: str) -> Decimal:
+def _parse_decimal_option(value: str) -> tuple[Decimal, str | None]:
     literal = value.strip()
     if _DECIMAL_NUMBER.fullmatch(literal):
         try:
-            return Decimal(literal)
+            return Decimal(literal), None
         except InvalidOperation:
-            coefficient = Decimal(literal.lower().partition("e")[0])
+            coefficient_text, _, exponent_text = literal.lower().partition("e")
+            coefficient = Decimal(coefficient_text)
             if coefficient.is_zero():
-                return coefficient
-    return Decimal("NaN")
+                return coefficient, None
+            if exponent_text and Decimal(exponent_text) < 0:
+                # Below Decimal's own exponent range, only the sign and the
+                # distinction from zero affect a binary64 cutoff or row gate.
+                # Keep the original magnitude for a failing gate's diagnostic.
+                mantissa, _, shift = f"{coefficient:.5e}".partition("e")
+                with localcontext() as context:
+                    context.prec = len(exponent_text) + len(shift) + 2
+                    exponent = Decimal(exponent_text) + Decimal(shift) + 2
+                percent = f"{mantissa.rstrip('0').rstrip('.')}e{exponent:f}%"
+                bounded = Decimal((int(coefficient.is_signed()), (1,), MIN_ETINY))
+                return bounded, percent
+    return Decimal("NaN"), None
 
 
-def _parse_fail_above(value: str) -> Decimal:
-    limit = _parse_decimal_option(value)
+def _parse_fail_above(value: str) -> tuple[Decimal, str | None]:
+    limit, extreme_percent = _parse_decimal_option(value)
     if not math.isfinite(float(limit)):
         raise ValueError("--fail-above must be a finite number.")
-    return limit
+    return limit, extreme_percent
 
 
 def _format_gate_percent(value: Decimal) -> str:
@@ -94,7 +106,9 @@ def _distinct_fail_percents(
     return rate_text, f"{limit_percent:g}%"
 
 
-def _fail_gate(report: ContaminationReport, fail_above: Decimal) -> None:
+def _fail_gate(
+    report: ContaminationReport, fail_above: Decimal, extreme_percent: str | None = None
+) -> None:
     flagged = len(report.contaminated_indices())
     exact_rate = Fraction(flagged, report.eval_size) if flagged else Fraction(0)
     if fail_above >= 0:
@@ -105,9 +119,12 @@ def _fail_gate(report: ContaminationReport, fail_above: Decimal) -> None:
         if fail_above.adjusted() >= -len(str(report.eval_size)) and exact_rate <= fail_above:
             return
 
-    rate_text, threshold_text = _distinct_fail_percents(
-        report.contamination_rate, fail_above, exact_rate=exact_rate
-    )
+    if extreme_percent is None:
+        rate_text, threshold_text = _distinct_fail_percents(
+            report.contamination_rate, fail_above, exact_rate=exact_rate
+        )
+    else:
+        rate_text, threshold_text = format_contamination_rate(report.contamination_rate), extreme_percent
     typer.secho(
         f"\n✘ FAIL: Contamination rate {rate_text} exceeds threshold {threshold_text}",
         fg=typer.colors.RED,
@@ -119,7 +136,7 @@ def _fail_gate(report: ContaminationReport, fail_above: Decimal) -> None:
 def _parse_threshold(value: str | None, methods: Sequence[str] = ()) -> float:
     if value is None:
         return 0.85
-    exact = _parse_decimal_option(value)
+    exact, _ = _parse_decimal_option(value)
     if not exact.is_finite() or not 0 <= exact <= 1:
         for method in ("fuzzy", "semantic"):
             if method in methods:
@@ -241,7 +258,7 @@ def check(
     method_list = [m.strip() for m in methods.split(",") if m.strip()]
 
     try:
-        gate = _parse_fail_above(fail_above)
+        gate, extreme_percent = _parse_fail_above(fail_above)
         cutoff = _parse_threshold(threshold, method_list)
         validate_output_paths(
             (train, eval),
@@ -281,7 +298,7 @@ def check(
     except _USER_ERRORS as exc:
         _fail(exc)
 
-    _fail_gate(report, gate)
+    _fail_gate(report, gate, extreme_percent)
 
 
 @app.command()
@@ -543,7 +560,7 @@ def audit(
     method_list = [m.strip() for m in methods.split(",") if m.strip()]
 
     try:
-        gate = _parse_fail_above(fail_above)
+        gate, extreme_percent = _parse_fail_above(fail_above)
         cutoff = _parse_threshold(threshold, method_list)
         validate_output_paths((train,), {"--output": output, "--output-json": output_json})
         if output:
@@ -570,4 +587,4 @@ def audit(
     except _USER_ERRORS as exc:
         _fail(exc)
 
-    _fail_gate(report, gate)
+    _fail_gate(report, gate, extreme_percent)

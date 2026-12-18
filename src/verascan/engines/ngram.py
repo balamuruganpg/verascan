@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from functools import cached_property, lru_cache
 from numbers import Integral
 
+import numpy as np
 from tqdm import tqdm
 
 from verascan.normalize import (
@@ -258,11 +259,11 @@ def _capped_eval_indexes(
 
 
 def _validate_ngram_parameters(n: int, max_count: int) -> tuple[int, int]:
-    if isinstance(n, bool) or not isinstance(n, Integral):
+    if isinstance(n, (bool, np.bool_, np.timedelta64)) or not isinstance(n, Integral):
         raise TypeError("n must be an integer.")
     if n < 1:
         raise ValueError(f"n must be >= 1, got {n}")
-    if isinstance(max_count, bool) or not isinstance(max_count, Integral):
+    if isinstance(max_count, (bool, np.bool_, np.timedelta64)) or not isinstance(max_count, Integral):
         raise TypeError("max_count must be an integer.")
     if max_count < 1:
         raise ValueError(f"max_count must be >= 1, got {max_count}")
@@ -302,7 +303,7 @@ def find_ngram_matches(
     (overlap ratio in ``[0, 1]``). Each occurrence counts in this fraction.
     """
     n, max_count = _validate_ngram_parameters(n, max_count)
-    if isinstance(min_collisions, bool) or not isinstance(min_collisions, Integral):
+    if isinstance(min_collisions, (bool, np.bool_, np.timedelta64)) or not isinstance(min_collisions, Integral):
         raise TypeError("min_collisions must be an integer.")
     if min_collisions < 1:
         raise ValueError(f"min_collisions must be >= 1, got {min_collisions}")

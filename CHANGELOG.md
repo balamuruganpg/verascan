@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.11] - 2026-12-18
+
+### Fixed
+
+- JSON and JSONL exports preserve exactly representable negative NumPy dates
+  and durations at the millisecond range boundary.
+- Reports round-trip extended-precision and fractional similarity cutoffs.
+  Dashboard filters and score bars preserve imported scores below one.
+- CLI thresholds and gates accept tiny nonzero scientific numbers beyond the
+  Decimal exponent range, and gate diagnostics retain their magnitude.
+- Contamination rates retain precision in the subnormal float range. PDF
+  metrics paginate large evaluation counts.
+- Fuzzy, n-gram and CPU semantic integer options reject durations and booleans.
+  CPU semantic matching accepts in-range NumPy numeric cutoffs.
+
 ## [0.7.10] - 2026-12-16
 
 ### Fixed

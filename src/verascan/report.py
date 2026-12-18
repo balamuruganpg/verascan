@@ -6,11 +6,13 @@ import html
 import json
 import math
 import re
+import sys
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -275,10 +277,20 @@ def stored_similarity(score: float, threshold: float) -> float:
     return stored
 
 
-def format_match_score(score: float, raw_score: float | None = None) -> str:
+def binary64_cutoff(threshold: float) -> float:
+    """Return the smallest binary64 score that meets a numeric cutoff."""
+    rounded = float(threshold)
+    return math.nextafter(rounded, math.inf) if rounded < threshold else rounded
+
+
+def format_match_score(
+    score: float | Decimal, raw_score: float | Decimal | None = None
+) -> str:
     """Show the cutoff value, using four decimals when they represent it exactly."""
     cutoff_score = score if raw_score is None else raw_score
     rendered = f"{cutoff_score:.4f}"
+    if isinstance(cutoff_score, Decimal):
+        return rendered if Decimal(rendered) == cutoff_score else str(cutoff_score)
     return rendered if float(rendered) == cutoff_score else repr(cutoff_score)
 
 
@@ -352,15 +364,21 @@ def format_contamination_rate(rate: float | Decimal) -> str:
         val = f"{pct:.{decimals}f}".rstrip("0").rstrip(".")
         if val and float(val) > 0:
             return f"{val}%"
+    rendered = f"{pct:.6g}"
     if isinstance(pct, Decimal):
-        pct = pct.normalize()
-    return f"{pct:.6g}%"
+        # Strip redundant decimal zeros without applying the ambient context's
+        # exponent limits, which can round a strictly positive value to zero.
+        mantissa, separator, exponent = rendered.partition("e")
+        if "." in mantissa:
+            mantissa = mantissa.rstrip("0").rstrip(".")
+        rendered = mantissa + separator + exponent
+    return f"{rendered}%"
 
 
 def calculate_contamination_rate(flagged: int, eval_size: int) -> float | Decimal:
     """Return the fraction of evaluation examples flagged by any method."""
     rate = flagged / eval_size if eval_size else 0.0
-    if flagged and eval_size and rate == 0:
+    if flagged and eval_size and rate < sys.float_info.min:
         return Decimal(flagged) / eval_size
     return rate
 
@@ -496,11 +514,22 @@ class ContaminationReport:
         if isinstance(threshold, np.floating):
             rounded = float(threshold)
             if np.isfinite(threshold) and threshold != rounded:
-                threshold = Decimal(str(threshold))
+                # A longdouble's shortest spelling can coincide with the
+                # rounded float's spelling while their values straddle a score.
+                numerator, denominator = threshold.as_integer_ratio()
+                # The denominator is a power of two. Build its exact decimal
+                # expansion without depending on the caller's Decimal context.
+                places = denominator.bit_length() - 1
+                coefficient = Decimal(numerator * 5**places).as_tuple()
+                threshold = Decimal((coefficient.sign, coefficient.digits, -places))
             else:
                 threshold = rounded
         elif isinstance(threshold, np.integer):
             threshold = int(threshold)
+        elif isinstance(threshold, Fraction):
+            # Scores are binary64, so this also handles nonterminating fractions
+            # without moving the cutoff onto the wrong side of a score.
+            threshold = binary64_cutoff(threshold)
         return {
             "version": __version__,
             "train_size": self.train_size,

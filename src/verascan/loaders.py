@@ -760,15 +760,41 @@ def _json_exact_fraction(value: Fraction) -> float:
 
 
 def _json_temporal(value: np.datetime64 | np.timedelta64) -> int | None:
-    """Use pandas' millisecond convention and detect loss in NumPy casts."""
+    """Use pandas' millisecond convention with exact integer arithmetic."""
     if np.isnat(value):
         return None
-    if isinstance(value, np.timedelta64) and np.datetime_data(value.dtype)[0] in {"Y", "M"}:
-        raise ValueError(f"{value!s} has no fixed duration in milliseconds.")
-    milliseconds = value.astype(f"{value.dtype.kind}8[ms]")
-    if np.isnat(milliseconds) or milliseconds.astype(value.dtype) != value:
-        raise ValueError(f"{value!s} is not an exact millisecond value for JSON export.")
-    return int(milliseconds.astype(np.int64))
+    unit, step = np.datetime_data(value.dtype)
+    message = f"{value!s} is not an exact millisecond value for JSON export."
+    if unit in {"Y", "M"}:
+        if isinstance(value, np.timedelta64):
+            raise ValueError(f"{value!s} has no fixed duration in milliseconds.")
+        days = value.astype("datetime64[D]")
+        if np.isnat(days) or days.astype(value.dtype) != value:
+            raise ValueError(message)
+        value, unit, step = days, "D", 1
+
+    # Fixed-length units expressed in attoseconds. Python integers avoid both
+    # wraparound on the forward cast and overflow on negative reverse casts.
+    scales = {
+        "W": 604_800 * 10**18,
+        "D": 86_400 * 10**18,
+        "h": 3_600 * 10**18,
+        "m": 60 * 10**18,
+        "s": 10**18,
+        "ms": 10**15,
+        "us": 10**12,
+        "ns": 10**9,
+        "ps": 10**6,
+        "fs": 10**3,
+        "as": 1,
+        "generic": 10**15,
+    }
+    ticks = int(value.astype(np.int64)) * step
+    milliseconds, remainder = divmod(ticks * scales[unit], 10**15)
+    # NumPy reserves the most negative int64 value for NaT.
+    if remainder or not -(2**63) < milliseconds < 2**63:
+        raise ValueError(message)
+    return milliseconds
 
 
 def _json_export_value(value: Any) -> Any:

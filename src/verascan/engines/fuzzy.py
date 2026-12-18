@@ -7,7 +7,6 @@ above the threshold, so it is not used to decide membership.
 
 from __future__ import annotations
 
-import math
 from functools import lru_cache
 from itertools import product
 from numbers import Integral
@@ -26,7 +25,7 @@ from verascan.normalize import (
     require_unicode_text,
     space_identifier_separators,
 )
-from verascan.report import MatchRecord, stored_similarity
+from verascan.report import MatchRecord, binary64_cutoff, stored_similarity
 
 _SHINGLE_SIZE = 5  # character n-gram length
 
@@ -63,7 +62,7 @@ def _validate_fuzzy_threshold(threshold: float) -> None:
 
 def _validate_fuzzy_parameters(threshold: float, num_perm: int) -> None:
     _validate_fuzzy_threshold(threshold)
-    if not isinstance(num_perm, Integral):
+    if isinstance(num_perm, (bool, np.bool_, np.timedelta64)) or not isinstance(num_perm, Integral):
         raise TypeError("num_perm must be an integer.")
     if num_perm < 2:
         raise ValueError("Fuzzy matching requires at least two MinHash permutations.")
@@ -97,13 +96,10 @@ def find_fuzzy_matches(
     if not train_texts or not eval_texts:
         return []
 
-    comparison_threshold = threshold
-    if isinstance(threshold, np.floating):
-        # The vectorized scores are float64. Use the first float64 that
-        # meets the scalar cutoff, even if NumPy would narrow the cutoff.
-        comparison_threshold = float(threshold)
-        if comparison_threshold < threshold:
-            comparison_threshold = math.nextafter(comparison_threshold, math.inf)
+    # The vectorized scores are float64. Keep wider numeric cutoffs on the
+    # admitting side of the comparison, including fractions and Decimals.
+    comparison_threshold = binary64_cutoff(threshold)
+    num_perm = int(num_perm)
 
     @lru_cache(maxsize=256)
     def signature(reading: str) -> NDArray[np.uint64]:

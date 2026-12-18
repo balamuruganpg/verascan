@@ -57,9 +57,7 @@ def match_table_html(rows: list[dict[str, Any]]) -> str:
     body: list[str] = []
     for row in rows:
         raw_score = row.get("raw_score")
-        score = float(
-            raw_score if raw_score is not None and math.isfinite(raw_score) else row["score"]
-        )
+        score = raw_score if raw_score is not None and math.isfinite(raw_score) else row["score"]
         clamped = max(0.0, min(1.0, score))
         # A score below 1 must stay visibly short of a full bar. Rounding
         # 0.995 and 0.9999 both land on 100, next to labels that are not 1.
