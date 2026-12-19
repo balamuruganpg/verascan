@@ -60,9 +60,10 @@ def match_table_html(rows: list[dict[str, Any]]) -> str:
         raw_score = row.get("raw_score")
         score = raw_score if raw_score is not None and math.isfinite(raw_score) else row["score"]
         clamped = max(0, min(1, score))
-        # A score below 1 must stay visibly short of a full bar. Rounding
-        # 0.995 and 0.9999 both land on 100, next to labels that are not 1.
-        bar = round(_decimal_percent(clamped) if isinstance(clamped, Decimal) else clamped * 100)
+        # Scale the exact score so intermediate float rounding cannot create a tie.
+        exact = clamped if isinstance(clamped, Decimal) else Decimal.from_float(float(clamped))
+        bar = round(_decimal_percent(exact))
+        # Keep nonzero, imperfect scores visibly between the two extremes.
         if 0 < clamped < 1:
             bar = max(1, min(99, bar))
         evaluation, training = int(row["eval_index"]), int(row["train_index"])

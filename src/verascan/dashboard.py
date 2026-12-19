@@ -7,11 +7,12 @@ import json
 import math
 import subprocess
 import sys
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any, cast
 
 from verascan.loaders import (
+    _JSON_FLOAT_OVERFLOW,
     _JSON_FLOAT_UNDERFLOW,
     _decode_json_value,
     _InvalidJSONConstant,
@@ -42,12 +43,19 @@ def _parse_report_float(literal: str) -> Decimal | _InvalidJSONConstant:
     return Decimal(literal) if value else Decimal.from_float(value)
 
 
-def _parse_precise_report_field(key: str, value: Any) -> Any:
-    if isinstance(value, _InvalidJSONConstant) and value.detail == _JSON_FLOAT_UNDERFLOW:
-        try:
+def _parse_precise_report_field(key: str, value: Any, *, decimal_threshold: bool) -> Any:
+    typed_threshold = key == "threshold" and decimal_threshold
+    if typed_threshold and isinstance(value, int) and not isinstance(value, bool):
+        return Decimal(value)
+    if isinstance(value, _InvalidJSONConstant) and (
+        value.detail == _JSON_FLOAT_UNDERFLOW
+        or (typed_threshold and value.detail == _JSON_FLOAT_OVERFLOW)
+    ):
+        # Parse the original number without depending on binary64 range or
+        # leaking Decimal errors into the caller's context.
+        with localcontext() as context:
+            context.traps[InvalidOperation] = False
             exact = Decimal(value.literal)
-        except InvalidOperation:
-            return value
         if exact.is_finite() and (key == "threshold" or exact > 0):
             return exact
     return value
@@ -66,9 +74,15 @@ def load_report(path: str) -> dict[str, Any]:
         raise _json_too_deep(location) from exc
 
     if isinstance(parsed, _JSONObject):
+        decimal_threshold = dict(parsed.pairs).get("threshold_type") == "decimal"
         parsed = _JSONObject(
             [
-                (key, _parse_precise_report_field(key, value) if key in _PRECISE_REPORT_FIELDS else value)
+                (
+                    key,
+                    _parse_precise_report_field(key, value, decimal_threshold=decimal_threshold)
+                    if key in _PRECISE_REPORT_FIELDS
+                    else value,
+                )
                 for key, value in parsed.pairs
             ]
         )
@@ -134,8 +148,10 @@ def _validate_report(data: Any) -> None:
         threshold = data["threshold"]
         try:
             finite = (
-                not isinstance(threshold, bool)
-                and isinstance(threshold, (int, Decimal))
+                threshold.is_finite()
+                if isinstance(threshold, Decimal)
+                else not isinstance(threshold, bool)
+                and isinstance(threshold, int)
                 and math.isfinite(threshold)
             )
         except OverflowError:

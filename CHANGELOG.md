@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.16] - 2026-12-19
+
+### Fixed
+
+- Report JSON reloads explicitly typed finite Decimal thresholds beyond the
+  binary64 range when permitted by the matching methods.
+- Dashboard score bars round mixed Decimal and float scores without intermediate
+  multiplication rounding.
+- Match filtering compares NumPy cutoffs consistently with the matching engines
+  under legacy and weak scalar promotion.
+- Match filtering rejects NaN cutoffs consistently, including for empty reports
+  and independently of Decimal traps.
+
 ## [0.7.15] - 2026-12-18
 
 ### Fixed

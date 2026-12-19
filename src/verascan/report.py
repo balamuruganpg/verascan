@@ -467,10 +467,18 @@ class ContaminationReport:
 
     def flagged(self, *, min_score: float = 0.0) -> list[MatchRecord]:
         """Return matches at or above *min_score*, using the unrounded score when available."""
-        if not _is_real_numeric_scalar(min_score):
-            raise ValueError("min_score must be a real numeric scalar.")
-        if isinstance(min_score, Decimal):
+        if (
+            not _is_real_numeric_scalar(min_score)
+            or (isinstance(min_score, Decimal) and min_score.is_nan())
+            or (isinstance(min_score, (float, np.floating)) and np.isnan(min_score))
+        ):
+            raise ValueError("min_score must be a real numeric scalar other than NaN.")
+        if isinstance(min_score, (Decimal, np.floating)):
+            # Match the engines' binary64 comparison, including when NumPy
+            # would otherwise narrow a Python score during scalar promotion.
             min_score = binary64_cutoff(min_score)
+        elif isinstance(min_score, np.integer):
+            min_score = int(min_score)
         elif isinstance(min_score, Fraction):
             min_score = Fraction(int(min_score.numerator), int(min_score.denominator))
         return [

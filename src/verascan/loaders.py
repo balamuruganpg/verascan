@@ -200,6 +200,7 @@ class _InvalidJSONConstant(NamedTuple):
 
 
 _JSON_FLOAT_UNDERFLOW = "underflows the supported JSON float range"
+_JSON_FLOAT_OVERFLOW = "is not a finite JSON number"
 
 
 def _json_too_deep(location: str) -> ValueError:
@@ -268,9 +269,9 @@ def _parse_json_float(text: str) -> float | _InvalidJSONConstant:
     try:
         value = float(text)
     except OverflowError:
-        return _InvalidJSONConstant(text, "is not a finite JSON number")
+        return _InvalidJSONConstant(text, _JSON_FLOAT_OVERFLOW)
     if not math.isfinite(value):
-        return _InvalidJSONConstant(text, "is not a finite JSON number")
+        return _InvalidJSONConstant(text, _JSON_FLOAT_OVERFLOW)
     if value == 0 and any(digit in "123456789" for digit in text.lower().partition("e")[0]):
         return _InvalidJSONConstant(text, _JSON_FLOAT_UNDERFLOW)
     return value
