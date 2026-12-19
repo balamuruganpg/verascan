@@ -200,7 +200,7 @@ else:
                 "Benchmark", benchmarks, default=benchmarks, key="benchmarks"
             )
         with c:
-            lower_bound = -1.0 if cutoff_scores.min() < 0 else 0.0
+            lower_bound = -1.0 if any(score < 0 for score in cutoff_scores) else 0.0
             min_score = st.slider(
                 "Minimum similarity", lower_bound, 1.0, lower_bound, 0.01, key="score"
             )

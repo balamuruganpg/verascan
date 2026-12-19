@@ -30,6 +30,7 @@ from verascan.report import (
     calculate_contamination_rate,
     format_contamination_rate,
     matching_criteria,
+    validate_report_threshold,
 )
 
 
@@ -227,6 +228,8 @@ def _split_loaded(
         from verascan.engines.semantic import _validate_semantic_parameters
 
         _validate_semantic_parameters(threshold, batch_size)
+    if not {"ngram", "fuzzy", "semantic"}.intersection(methods):
+        validate_report_threshold(threshold)
 
     # Generate shuffled indices
     indices = list(range(n))

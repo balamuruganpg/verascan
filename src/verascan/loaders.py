@@ -201,6 +201,7 @@ class _InvalidJSONConstant(NamedTuple):
 
 _JSON_FLOAT_UNDERFLOW = "underflows the supported JSON float range"
 _JSON_FLOAT_OVERFLOW = "is not a finite JSON number"
+_JSON_INT_OVERFLOW = "exceeds Python's integer conversion limit"
 
 
 def _json_too_deep(location: str) -> ValueError:
@@ -238,7 +239,8 @@ def _walk_json_value(
         if isinstance(key, str):
             require_unicode_text(key, f" {location}")
         if isinstance(item, _InvalidJSONConstant):
-            detail = f"{item.literal} {item.detail}."
+            literal = "integer literal" if item.detail == _JSON_INT_OVERFLOW else item.literal
+            detail = f"{literal} {item.detail}."
             if include_fields and isinstance(key, str):
                 field = key if key.isidentifier() else repr(key)
                 raise ValueError(f"Invalid report {field} {location}: {detail}")
@@ -281,7 +283,7 @@ def _parse_json_int(text: str) -> int | _InvalidJSONConstant:
     try:
         return int(text)
     except ValueError:
-        return _InvalidJSONConstant("integer literal", "exceeds Python's integer conversion limit")
+        return _InvalidJSONConstant(text, _JSON_INT_OVERFLOW)
 
 
 def _parse_json(

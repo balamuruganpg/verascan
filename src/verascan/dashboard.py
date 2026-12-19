@@ -14,6 +14,7 @@ from typing import Any, cast
 from verascan.loaders import (
     _JSON_FLOAT_OVERFLOW,
     _JSON_FLOAT_UNDERFLOW,
+    _JSON_INT_OVERFLOW,
     _decode_json_value,
     _InvalidJSONConstant,
     _json_too_deep,
@@ -39,8 +40,14 @@ def _parse_report_float(literal: str) -> Decimal | _InvalidJSONConstant:
     value = _parse_json_float(literal)
     if isinstance(value, _InvalidJSONConstant):
         return value
-    # A zero significand is valid even with an exponent too large for Decimal.
-    return Decimal(literal) if value else Decimal.from_float(value)
+    if value:
+        return Decimal(literal)
+    # Preserve the quantum of a zero when Decimal can represent its exponent.
+    # A zero significand remains valid even with an oversized exponent.
+    with localcontext() as context:
+        context.traps[InvalidOperation] = False
+        exact = Decimal(literal)
+    return exact if exact.is_finite() else Decimal.from_float(value)
 
 
 def _parse_precise_report_field(key: str, value: Any, *, decimal_threshold: bool) -> Any:
@@ -49,7 +56,7 @@ def _parse_precise_report_field(key: str, value: Any, *, decimal_threshold: bool
         return Decimal(value)
     if isinstance(value, _InvalidJSONConstant) and (
         value.detail == _JSON_FLOAT_UNDERFLOW
-        or (typed_threshold and value.detail == _JSON_FLOAT_OVERFLOW)
+        or (typed_threshold and value.detail in {_JSON_FLOAT_OVERFLOW, _JSON_INT_OVERFLOW})
     ):
         # Parse the original number without depending on binary64 range or
         # leaking Decimal errors into the caller's context.
@@ -140,7 +147,7 @@ def _validate_report(data: Any) -> None:
                 )
         if "benchmark" in match and not isinstance(match["benchmark"], str):
             raise ValueError("Invalid report match benchmark: expected text.")
-    for field in ("methods_used", "benchmarks"):
+    for field in ("methods_used", "benchmarks", "threshold_methods"):
         value = data.get(field, [])
         if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
             raise ValueError(f"Invalid report field '{field}': expected a list of names.")
@@ -158,11 +165,14 @@ def _validate_report(data: Any) -> None:
             finite = False
         if not finite:
             raise ValueError("Invalid report threshold: expected a finite number.")
-        # Older semantic reports may contain finite thresholds outside this range.
-        if (
-            "fuzzy" in data.get("methods_used", [])
-            or any(match["method"] == "fuzzy" for match in matches)
-        ) and not 0 <= threshold <= 1:
+        methods = set(data.get("methods_used", []))
+        methods.update(match["method"] for match in matches)
+        typed_threshold = data.get("threshold_type") == "decimal"
+        if typed_threshold:
+            methods.update(data.get("threshold_methods", []))
+        # Legacy untyped semantic reports may contain finite out-of-range cutoffs.
+        requires_range = "fuzzy" in methods or (typed_threshold and "semantic" in methods)
+        if requires_range and not 0 <= threshold <= 1:
             raise ValueError("Invalid report threshold: expected a number between 0 and 1.")
 
 

@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.17] - 2026-12-19
+
+### Fixed
+
+- Similarity thresholds backed by unsigned NumPy fractions are validated using
+  Python integers, and signaling NaNs raise the usual threshold validation error.
+- The dashboard renders and filters mixed Decimal and float scores without
+  triggering caller Decimal traps or changing their flags.
+- Explicitly typed semantic report thresholds obey the similarity range while
+  legacy untyped semantic reports remain readable.
+- Report JSON round-trips typed Decimal thresholds beyond Python's integer
+  conversion limit and preserves signed zero exponents.
+- Exact and n-gram scans require finite real numeric thresholds, and reports
+  preserve large finite integer and fractional cutoffs beyond binary64 range.
+
 ## [0.7.16] - 2026-12-19
 
 ### Fixed

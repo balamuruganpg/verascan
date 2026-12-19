@@ -9,7 +9,12 @@ from verascan.engines.exact import find_exact_matches
 from verascan.engines.fuzzy import find_fuzzy_matches
 from verascan.engines.ngram import find_ngram_matches
 from verascan.loaders import DataInput, load_eval_payload, load_texts
-from verascan.report import ContaminationReport, MatchRecord
+from verascan.report import (
+    ContaminationReport,
+    MatchRecord,
+    threshold_methods,
+    validate_report_threshold,
+)
 
 _VALID_METHODS = {"exact", "ngram", "fuzzy", "semantic"}
 _DEFAULT_METHODS = ["exact", "fuzzy"]
@@ -58,7 +63,7 @@ def check(
         Add ``"ngram"`` for GPT-3-style 13-gram word overlap, or ``"semantic"``
         for embedding-based matching (requires ``verascan[semantic]``).
     threshold:
-        Similarity threshold for fuzzy and semantic methods (0 – 1).
+        Finite numeric threshold, restricted to 0 – 1 for fuzzy and semantic methods.
     column:
         Column name to extract text from (when inputs are DataFrames/CSVs/JSONL/Datasets).
     eval_column:
@@ -95,6 +100,8 @@ def check(
     ContaminationReport
     """
     methods_list = _validate_methods(methods)
+    if not threshold_methods(methods_list):
+        validate_report_threshold(threshold)
 
     # 1. Load texts (retain original eval rows for cleaned-eval export)
     effective_train_split = train_split if train_split is not None else split

@@ -287,13 +287,33 @@ def _is_real_numeric_scalar(value: Any) -> bool:
     )
 
 
+def _is_finite_real_numeric_scalar(value: Any) -> bool:
+    if not _is_real_numeric_scalar(value):
+        return False
+    if isinstance(value, Decimal):
+        return value.is_finite()
+    if isinstance(value, (float, np.floating)):
+        return bool(np.isfinite(value))
+    # Integers and fractions are finite even beyond the binary64 range.
+    return True
+
+
+def _python_fraction(value: Fraction) -> Fraction:
+    # Some fractions retain fixed-width NumPy integer components.
+    return Fraction(int(value.numerator), int(value.denominator))
+
+
+def validate_report_threshold(threshold: float) -> None:
+    """Require a finite real threshold even when no similarity engine uses it."""
+    if not _is_finite_real_numeric_scalar(threshold):
+        raise ValueError("threshold must be a finite real numeric scalar.")
+
+
 def validate_similarity_threshold(threshold: float, name: str) -> None:
     """Require a real numeric scalar within the supported similarity range."""
-    if (
-        not _is_real_numeric_scalar(threshold)
-        or (isinstance(threshold, Decimal) and not threshold.is_finite())
-        or not 0 <= threshold <= 1
-    ):
+    if isinstance(threshold, Fraction):
+        threshold = _python_fraction(threshold)
+    if not _is_finite_real_numeric_scalar(threshold) or not 0 <= threshold <= 1:
         raise ValueError(f"{name} must be between 0 and 1.")
 
 
@@ -302,7 +322,7 @@ def binary64_cutoff(threshold: float | Decimal | Fraction) -> float:
     if isinstance(threshold, Fraction):
         # Some integer scalars retain their fixed-width types inside a Fraction.
         # Use Python integers for conversion and exact cross-multiplication.
-        threshold = Fraction(int(threshold.numerator), int(threshold.denominator))
+        threshold = _python_fraction(threshold)
     rounded = float(threshold)
     # Explicit conversion keeps the comparison exact even when the caller
     # traps implicit Decimal/float operations.
@@ -480,7 +500,7 @@ class ContaminationReport:
         elif isinstance(min_score, np.integer):
             min_score = int(min_score)
         elif isinstance(min_score, Fraction):
-            min_score = Fraction(int(min_score.numerator), int(min_score.denominator))
+            min_score = _python_fraction(min_score)
         return [
             m
             for m in self.matches
@@ -562,6 +582,7 @@ class ContaminationReport:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise the report to a plain dict."""
+        validate_report_threshold(self.threshold)
         threshold: float | Decimal = self.threshold
         if isinstance(threshold, np.floating):
             rounded = float(threshold)
@@ -581,7 +602,30 @@ class ContaminationReport:
         elif isinstance(threshold, Fraction):
             # Scores are binary64, so this also handles nonterminating fractions
             # without moving the cutoff onto the wrong side of a score.
-            threshold = binary64_cutoff(threshold)
+            fraction = _python_fraction(threshold)
+            if abs(fraction) > sys.float_info.max:
+                # Unscored scans may retain thresholds outside binary64 range.
+                # Keep integer fractions exact and use sufficient independent
+                # Decimal precision for other finite fractions.
+                numerator = Decimal(fraction.numerator)
+                if fraction.denominator == 1:
+                    threshold = numerator
+                else:
+                    precision = len(numerator.as_tuple().digits) + max(
+                        28, fraction.denominator.bit_length()
+                    )
+                    context = Context(
+                        prec=precision,
+                        rounding=ROUND_HALF_EVEN,
+                        Emin=MIN_EMIN,
+                        Emax=MAX_EMAX,
+                        traps=[],
+                    )
+                    threshold = context.divide(numerator, Decimal(fraction.denominator))
+            else:
+                threshold = binary64_cutoff(fraction)
+        if isinstance(threshold, int) and abs(threshold) > sys.float_info.max:
+            threshold = Decimal(threshold)
         return {
             "version": __version__,
             "train_size": self.train_size,
@@ -622,7 +666,7 @@ class ContaminationReport:
                 encoded = str(value)
                 if encoded == "-0":
                     # JSON integer decoding would discard the sign of zero.
-                    encoded = "-0.0"
+                    encoded = "-0e0"
             else:
                 encoded = encoder.encode(value).replace("\n", "\n  ")
             fields.append(f"  {encoder.encode(key)}: {encoded}")
