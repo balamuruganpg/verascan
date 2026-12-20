@@ -663,7 +663,10 @@ def _pair_evidence(eval_mat: Any, train_mat: Any) -> tuple[float, bool]:
         sims = eval_mat @ train_mat[start : start + _SIM_CHUNK].T
         evidence = max(evidence, float(np.max(sims)))
         eval_best = np.maximum(eval_best, np.max(sims, axis=1))
-        if not bool(np.all(np.max(sims, axis=0) >= _SAME_WINDOW)):
+        # Compare both sides against the same binary64 cutoff. A float32
+        # comparison would round _SAME_WINDOW down to the nearest float32.
+        train_best = np.max(sims, axis=0).astype(np.float64)
+        if not bool(np.all(train_best >= _SAME_WINDOW)):
             windows_match = False
     fully_same = windows_match and bool(np.all(eval_best >= _SAME_WINDOW))
     return evidence, fully_same

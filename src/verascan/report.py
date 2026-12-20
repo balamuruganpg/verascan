@@ -23,7 +23,7 @@ from jinja2 import Template
 from markupsafe import Markup
 
 from verascan._version import __version__
-from verascan.loaders import LoadedEval, write_dataset_rows
+from verascan.loaders import _JSON_FLOAT_UNDERFLOW, LoadedEval, write_dataset_rows
 from verascan.normalize import aligned_word_spans, comparison_token, format_compatible
 
 _HIGH_CONTAMINATION_DECIMAL_RATE = Decimal("0.05")
@@ -331,6 +331,19 @@ def validate_similarity_threshold(threshold: float, name: str) -> None:
         threshold = _python_fraction(threshold)
     if not _is_finite_real_numeric_scalar(threshold) or not 0 <= threshold <= 1:
         raise ValueError(f"{name} must be between 0 and 1.")
+
+
+def _validate_report_match_score(value: Any, field: str) -> None:
+    """Require a match score representable in the supported report number domain."""
+    lower = -1 if field == "score" else 0
+    if (
+        not isinstance(value, (int, float, Decimal))
+        or not _is_finite_real_numeric_scalar(value)
+        or not lower <= value <= 1
+    ):
+        raise ValueError(f"Invalid report match {field}: expected a number between {lower} and 1.")
+    if isinstance(value, Decimal) and value and float(value) == 0:
+        raise ValueError(f"Invalid report match {field}: {value} {_JSON_FLOAT_UNDERFLOW}.")
 
 
 def binary64_cutoff(threshold: float | Decimal | Fraction) -> float:
@@ -666,6 +679,10 @@ class ContaminationReport:
             )
         if isinstance(threshold, int) and abs(threshold) > sys.float_info.max:
             threshold = Decimal(threshold)
+        for match in self.matches:
+            _validate_report_match_score(match.score, "score")
+            if match.raw_score is not None:
+                _validate_report_match_score(match.raw_score, "raw_score")
         return {
             "version": __version__,
             "train_size": self.train_size,
@@ -699,7 +716,13 @@ class ContaminationReport:
     def to_json(self, path: str) -> None:
         """Write the report to a JSON file."""
         encoder = json.JSONEncoder(indent=2, ensure_ascii=False, allow_nan=False)
-        rendered = _encode_report_json(self.to_dict(), encoder)
+        data = self.to_dict()
+        for match in data["matches"]:
+            for key in ("score", "raw_score"):
+                # Identical JSON spellings can represent distinct cutoffs.
+                if isinstance(match.get(key), Decimal):
+                    match[f"{key}_type"] = "decimal"
+        rendered = _encode_report_json(data, encoder)
         Path(path).write_text(rendered, encoding="utf-8", errors="backslashreplace")
 
     def to_pdf(self, path: str) -> None:
@@ -744,6 +767,7 @@ class ContaminationReport:
             report=report,
             matches=enriched,
             benchmark_keys=benchmark_keys,
+            benchmark_pair_counts=Counter(match["benchmark_key"] for match in enriched),
             status=self.contamination_status,
             criteria=self.matching_criteria,
             flagged_examples=len(self.contaminated_indices()),

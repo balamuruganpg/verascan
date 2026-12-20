@@ -16,7 +16,7 @@ from typing import Any
 import pandas as pd
 
 from verascan.core import _validate_methods, check
-from verascan.engines.fuzzy import _validate_fuzzy_parameters, _validate_fuzzy_threshold
+from verascan.engines.fuzzy import _validate_fuzzy_parameters
 from verascan.engines.ngram import _validate_ngram_parameters
 from verascan.loaders import (
     DataInput,
@@ -219,10 +219,8 @@ def _split_loaded(
 
     # Residual diagnostics use the n-gram parameters for every method.
     ngram_n, ngram_max_count = _validate_ngram_parameters(ngram_n, ngram_max_count)
-    if "ngram" in methods and not {"fuzzy", "semantic"}.intersection(methods):
-        # This threshold governs the fuzzy residual check for short rows.
-        _validate_fuzzy_threshold(threshold)
-    if "fuzzy" in methods:
+    if "fuzzy" in methods or ("ngram" in methods and "semantic" not in methods):
+        # The fuzzy residual check for short rows uses these settings too.
         _validate_fuzzy_parameters(threshold, num_perm)
     if "semantic" in methods:
         from verascan.engines.semantic import _validate_semantic_parameters
@@ -287,6 +285,7 @@ def _split_loaded(
         ngram_n,
         ngram_max_count,
         threshold,
+        num_perm,
     )
 
     exports = [(output_train, train_indices), (output_eval, eval_indices)]
@@ -325,6 +324,7 @@ def _ngram_blind_residual(
     ngram_n: int,
     ngram_max_count: int,
     threshold: float,
+    num_perm: int,
 ) -> str | None:
     """Describe residual overlap below the word floor or above the frequency cap."""
     if not train_indices or not eval_indices:
@@ -383,6 +383,7 @@ def _ngram_blind_residual(
                     training,
                     [eval_texts[i] for i in indices],
                     threshold=threshold,
+                    num_perm=num_perm,
                     show_progress=False,
                 )
                 near.update(indices[match.eval_index] for match in fuzzy)

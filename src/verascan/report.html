@@ -650,7 +650,7 @@
       </button>
       {% for bm in report.benchmarks %}
       <button class='filter-btn benchmark-btn' onclick='filterBenchmark(this)' data-benchmark='{{ benchmark_keys[bm] }}'>
-        {{ bm }} <span class='count-chip'>{{ report.benchmark_counts.get(bm, 0) if report.benchmark_counts else 0 }}</span>
+        {{ bm }} <span class='count-chip'>{{ benchmark_pair_counts.get(benchmark_keys[bm], 0) }}</span>
       </button>
       {% endfor %}
     </div>

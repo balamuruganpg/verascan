@@ -23,7 +23,11 @@ from verascan.loaders import (
     _parse_json,
     _parse_json_float,
 )
-from verascan.report import calculate_contamination_rate, contamination_status
+from verascan.report import (
+    _validate_report_match_score,
+    calculate_contamination_rate,
+    contamination_status,
+)
 
 _PRECISE_REPORT_FIELDS = {"threshold", "contamination_rate"}
 _PRECISE_MATCH_FIELDS = {"score", "raw_score"}
@@ -114,7 +118,11 @@ def load_report(path: str) -> dict[str, Any]:
     for match, exact_match in zip(report["matches"], data["matches"]):
         for key in _PRECISE_MATCH_FIELDS:
             exact = exact_match.get(key)
-            if isinstance(exact, Decimal) and exact != Decimal(str(match[key])):
+            if match.get(f"{key}_type") == "decimal" and exact is not None:
+                match[key] = Decimal(exact)
+                # Keep decoded rows directly usable as MatchRecord arguments.
+                del match[f"{key}_type"]
+            elif isinstance(exact, Decimal) and exact != Decimal(str(match[key])):
                 match[key] = exact
     return report
 
@@ -139,15 +147,9 @@ def _validate_report(data: Any) -> None:
             index = match.get(field)
             if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < data[size]:
                 raise ValueError(f"Invalid report match '{field}': row index is out of bounds.")
-        score = match.get("score")
-        if isinstance(score, bool) or not isinstance(score, (int, Decimal)) or not -1 <= score <= 1:
-            raise ValueError("Invalid report match score: expected a number between -1 and 1.")
+        _validate_report_match_score(match.get("score"), "score")
         if "raw_score" in match:
-            raw = match["raw_score"]
-            if isinstance(raw, bool) or not isinstance(raw, (int, Decimal)) or not 0 <= raw <= 1:
-                raise ValueError(
-                    "Invalid report match raw_score: expected a number between 0 and 1."
-                )
+            _validate_report_match_score(match["raw_score"], "raw_score")
         if "benchmark" in match and not isinstance(match["benchmark"], str):
             raise ValueError("Invalid report match benchmark: expected text.")
     for field in ("methods_used", "benchmarks", "threshold_methods"):

@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.19] - 2026-12-20
+
+### Fixed
+
+- Semantic window identity compares both document orientations against the same
+  cutoff, including float32 cosines immediately below it.
+- N-gram split diagnostics use the configured MinHash permutation count for
+  residual overlap on short rows.
+- JSON reports preserve Decimal match scores and raw scores across export and
+  reload, including equality at an exact Decimal threshold.
+- Report export rejects out-of-range and underflowing match scores before
+  replacing the destination.
+- HTML benchmark filter badges count matching pairs, while contamination metrics
+  count distinct evaluation rows.
+
 ## [0.7.18] - 2026-12-20
 
 ### Fixed
