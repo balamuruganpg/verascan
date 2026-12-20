@@ -43,10 +43,11 @@ class MatchRecord:
     train_index: int
     eval_text: str
     train_text: str
-    score: float
+    score: float | Decimal
     method: str  # "exact" | "ngram" | "fuzzy" | "semantic"
     diff: str | None = None  # word-level diff HTML (populated by report)
-    raw_score: float | None = None  # unrounded score used for cutoff comparisons, when available
+    # Unrounded score used for cutoff comparisons, when available.
+    raw_score: float | Decimal | None = None
 
 
 def _steps_to_opcodes(
@@ -303,6 +304,21 @@ def _python_fraction(value: Fraction) -> Fraction:
     return Fraction(int(value.numerator), int(value.denominator))
 
 
+def _fraction_decimal(value: Fraction) -> Decimal:
+    """Convert a fraction with enough precision for an exact terminating decimal."""
+    fraction = _python_fraction(value)
+    numerator = Decimal(fraction.numerator)
+    if fraction.denominator == 1:
+        return numerator
+    # The denominator's bit length bounds the additional digits required for
+    # terminating decimals. Recurring fractions retain a precise approximation.
+    precision = len(numerator.as_tuple().digits) + max(28, fraction.denominator.bit_length())
+    context = Context(
+        prec=precision, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[]
+    )
+    return context.divide(numerator, Decimal(fraction.denominator))
+
+
 def validate_report_threshold(threshold: float) -> None:
     """Require a finite real threshold even when no similarity engine uses it."""
     if not _is_finite_real_numeric_scalar(threshold):
@@ -457,10 +473,37 @@ def matching_criteria(methods: Sequence[str], threshold: float) -> list[tuple[st
     criteria = []
     scored_methods = threshold_methods(methods)
     if scored_methods:
-        criteria.append(("Threshold", f"{threshold} ({', '.join(scored_methods)})"))
+        try:
+            label = str(threshold)
+        except ValueError:
+            if not isinstance(threshold, Fraction):
+                raise
+            # Large rational components may exceed Python's integer string limit.
+            label = str(_fraction_decimal(threshold))
+        criteria.append(("Threshold", f"{label} ({', '.join(scored_methods)})"))
     if "ngram" in methods:
         criteria.append(("N-gram", "any retained overlap"))
     return criteria
+
+
+def _encode_report_json(value: Any, encoder: json.JSONEncoder) -> str:
+    """Encode report containers while keeping finite Decimals as JSON numbers."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("Out of range Decimal values are not JSON compliant")
+        encoded = str(value)
+        # Preserve signed zero even in readers that decode JSON integers as int.
+        return "-0e0" if encoded == "-0" else encoded
+    if isinstance(value, dict) and value:
+        fields = [
+            f"{encoder.encode(key)}: {_encode_report_json(item, encoder)}"
+            for key, item in value.items()
+        ]
+        return "{\n  " + ",\n".join(fields).replace("\n", "\n  ") + "\n}"
+    if isinstance(value, list) and value:
+        items = [_encode_report_json(item, encoder) for item in value]
+        return "[\n  " + ",\n".join(items).replace("\n", "\n  ") + "\n]"
+    return encoder.encode(value)
 
 
 # ---------------------------------------------------------------------------
@@ -485,7 +528,7 @@ class ContaminationReport:
 
     # ---- query helpers -------------------------------------------------- #
 
-    def flagged(self, *, min_score: float = 0.0) -> list[MatchRecord]:
+    def flagged(self, *, min_score: float | Decimal | Fraction = 0.0) -> list[MatchRecord]:
         """Return matches at or above *min_score*, using the unrounded score when available."""
         if (
             not _is_real_numeric_scalar(min_score)
@@ -493,19 +536,29 @@ class ContaminationReport:
             or (isinstance(min_score, (float, np.floating)) and np.isnan(min_score))
         ):
             raise ValueError("min_score must be a real numeric scalar other than NaN.")
-        if isinstance(min_score, (Decimal, np.floating)):
-            # Match the engines' binary64 comparison, including when NumPy
-            # would otherwise narrow a Python score during scalar promotion.
-            min_score = binary64_cutoff(min_score)
-        elif isinstance(min_score, np.integer):
+        if isinstance(min_score, np.integer):
             min_score = int(min_score)
         elif isinstance(min_score, Fraction):
             min_score = _python_fraction(min_score)
-        return [
-            m
-            for m in self.matches
-            if (m.score if m.raw_score is None else m.raw_score) >= min_score
-        ]
+
+        # Imported Decimal scores require the original numeric cutoff. In
+        # particular, converting a Decimal cutoff to binary64 may exclude equality.
+        precise_cutoff = min_score
+        if isinstance(min_score, np.floating) and np.isfinite(min_score):
+            precise_cutoff = Fraction(*min_score.as_integer_ratio())
+        elif isinstance(min_score, (float, np.floating)):
+            precise_cutoff = Decimal.from_float(float(min_score))
+        # For engine scores, maintain the binary64 admitting comparison and
+        # avoid NumPy promotion narrowing a Python score.
+        cutoff = (
+            binary64_cutoff(min_score) if isinstance(min_score, (Decimal, np.floating)) else min_score
+        )
+        matches = []
+        for match in self.matches:
+            score = match.score if match.raw_score is None else match.raw_score
+            if score >= (precise_cutoff if isinstance(score, Decimal) else cutoff):
+                matches.append(match)
+        return matches
 
     @property
     def total_matches(self) -> int:
@@ -583,6 +636,12 @@ class ContaminationReport:
     def to_dict(self) -> dict[str, Any]:
         """Serialise the report to a plain dict."""
         validate_report_threshold(self.threshold)
+        scored_methods = threshold_methods(self.methods_used)
+        uses_similarity = bool(scored_methods) or any(
+            match.method in {"fuzzy", "semantic"} for match in self.matches
+        )
+        if uses_similarity:
+            validate_similarity_threshold(self.threshold, "Report threshold")
         threshold: float | Decimal = self.threshold
         if isinstance(threshold, np.floating):
             rounded = float(threshold)
@@ -600,30 +659,11 @@ class ContaminationReport:
         elif isinstance(threshold, np.integer):
             threshold = int(threshold)
         elif isinstance(threshold, Fraction):
-            # Scores are binary64, so this also handles nonterminating fractions
-            # without moving the cutoff onto the wrong side of a score.
-            fraction = _python_fraction(threshold)
-            if abs(fraction) > sys.float_info.max:
-                # Unscored scans may retain thresholds outside binary64 range.
-                # Keep integer fractions exact and use sufficient independent
-                # Decimal precision for other finite fractions.
-                numerator = Decimal(fraction.numerator)
-                if fraction.denominator == 1:
-                    threshold = numerator
-                else:
-                    precision = len(numerator.as_tuple().digits) + max(
-                        28, fraction.denominator.bit_length()
-                    )
-                    context = Context(
-                        prec=precision,
-                        rounding=ROUND_HALF_EVEN,
-                        Emin=MIN_EMIN,
-                        Emax=MAX_EMAX,
-                        traps=[],
-                    )
-                    threshold = context.divide(numerator, Decimal(fraction.denominator))
-            else:
-                threshold = binary64_cutoff(fraction)
+            # Similarity scans replay the admitting binary64 cutoff. Unscored
+            # scans can preserve terminating fractions as exact JSON decimals.
+            threshold = (
+                binary64_cutoff(threshold) if uses_similarity else _fraction_decimal(threshold)
+            )
         if isinstance(threshold, int) and abs(threshold) > sys.float_info.max:
             threshold = Decimal(threshold)
         return {
@@ -635,7 +675,7 @@ class ContaminationReport:
             # while admitting different binary64 scores.
             **({"threshold_type": "decimal"} if isinstance(threshold, Decimal) else {}),
             "methods_used": self.methods_used,
-            "threshold_methods": threshold_methods(self.methods_used),
+            "threshold_methods": scored_methods,
             "contamination_rate": self.contamination_rate,
             "total_matches": len(self.matches),
             "exact_matches": self.exact_count,
@@ -659,18 +699,7 @@ class ContaminationReport:
     def to_json(self, path: str) -> None:
         """Write the report to a JSON file."""
         encoder = json.JSONEncoder(indent=2, ensure_ascii=False, allow_nan=False)
-        fields = []
-        for key, value in self.to_dict().items():
-            if isinstance(value, Decimal) and value.is_finite():
-                # Extended cutoffs and tiny rates stay JSON numbers.
-                encoded = str(value)
-                if encoded == "-0":
-                    # JSON integer decoding would discard the sign of zero.
-                    encoded = "-0e0"
-            else:
-                encoded = encoder.encode(value).replace("\n", "\n  ")
-            fields.append(f"  {encoder.encode(key)}: {encoded}")
-        rendered = "{\n" + ",\n".join(fields) + "\n}"
+        rendered = _encode_report_json(self.to_dict(), encoder)
         Path(path).write_text(rendered, encoding="utf-8", errors="backslashreplace")
 
     def to_pdf(self, path: str) -> None:

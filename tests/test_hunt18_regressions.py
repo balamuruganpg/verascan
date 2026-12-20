@@ -144,14 +144,13 @@ def test_ngram_rejects_boolean_integer_options(option, boolean):
 
 def test_dashboard_default_filters_show_legacy_negative_scores(tmp_path, monkeypatch):
     path = tmp_path / "legacy.json"
-    report = ContaminationReport(
-        train_size=1,
-        eval_size=1,
-        methods_used=["semantic"],
-        threshold=-1,
-        matches=[MatchRecord(0, 0, "alpha", "beta", -0.5, "semantic")],
+    # Legacy untyped reports may contain thresholds outside the current range.
+    path.write_text(
+        '{"train_size":1,"eval_size":1,"methods_used":["semantic"],"threshold":-1,'
+        '"matches":[{"eval_index":0,"train_index":0,"eval_text":"alpha",'
+        '"train_text":"beta","score":-0.5,"method":"semantic"}]}',
+        encoding="utf-8",
     )
-    report.to_json(path)
     streamlit = _run_dashboard(path, monkeypatch)
     assert streamlit.slider.call_args.args == ("Minimum similarity", -1.0, 1.0, -1.0, 0.01)
     assert streamlit.caption.call_args_list[0].args[0].startswith("1 of 1 matching pairs")

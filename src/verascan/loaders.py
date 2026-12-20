@@ -199,6 +199,10 @@ class _InvalidJSONConstant(NamedTuple):
     detail: str = "is not a JSON number"
 
 
+class _JSONNegativeZero(int):
+    """Retain the spelling of integer -0 until field-specific decoding."""
+
+
 _JSON_FLOAT_UNDERFLOW = "underflows the supported JSON float range"
 _JSON_FLOAT_OVERFLOW = "is not a finite JSON number"
 _JSON_INT_OVERFLOW = "exceeds Python's integer conversion limit"
@@ -255,6 +259,8 @@ def _walk_json_value(
             stack.append((enumerate(item), decoded))
         elif isinstance(item, str):
             require_unicode_text(item, f" {location}")
+        elif isinstance(item, _JSONNegativeZero):
+            decoded = 0
         elif isinstance(item, Decimal) and not preserve_decimals:
             decoded = float(item)
 
@@ -280,6 +286,8 @@ def _parse_json_float(text: str) -> float | _InvalidJSONConstant:
 
 
 def _parse_json_int(text: str) -> int | _InvalidJSONConstant:
+    if text == "-0":
+        return _JSONNegativeZero(0)
     try:
         return int(text)
     except ValueError:

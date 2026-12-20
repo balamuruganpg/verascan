@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.18] - 2026-12-20
+
+### Fixed
+
+- Exact and n-gram reports preserve terminating fractional thresholds as exact
+  JSON decimals, including cutoffs near binary64 limits.
+- Report export validates fuzzy and semantic threshold ranges before writing,
+  and report import validates explicitly declared fuzzy threshold methods.
+- Typed Decimal thresholds preserve the sign of the JSON integer literal `-0`.
+- Summaries, HTML and PDF reports display fractional similarity thresholds whose
+  components exceed Python's integer string conversion limit.
+- Report filtering compares imported Decimal match scores and raw scores against
+  precise cutoffs without triggering Decimal traps, and JSON export preserves
+  those scores as numbers.
+
 ## [0.7.17] - 2026-12-19
 
 ### Fixed

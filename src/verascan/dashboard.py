@@ -17,6 +17,7 @@ from verascan.loaders import (
     _JSON_INT_OVERFLOW,
     _decode_json_value,
     _InvalidJSONConstant,
+    _JSONNegativeZero,
     _json_too_deep,
     _JSONObject,
     _parse_json,
@@ -53,6 +54,8 @@ def _parse_report_float(literal: str) -> Decimal | _InvalidJSONConstant:
 def _parse_precise_report_field(key: str, value: Any, *, decimal_threshold: bool) -> Any:
     typed_threshold = key == "threshold" and decimal_threshold
     if typed_threshold and isinstance(value, int) and not isinstance(value, bool):
+        if isinstance(value, _JSONNegativeZero):
+            return Decimal("-0")
         return Decimal(value)
     if isinstance(value, _InvalidJSONConstant) and (
         value.detail == _JSON_FLOAT_UNDERFLOW
@@ -167,9 +170,8 @@ def _validate_report(data: Any) -> None:
             raise ValueError("Invalid report threshold: expected a finite number.")
         methods = set(data.get("methods_used", []))
         methods.update(match["method"] for match in matches)
+        methods.update(data.get("threshold_methods", []))
         typed_threshold = data.get("threshold_type") == "decimal"
-        if typed_threshold:
-            methods.update(data.get("threshold_methods", []))
         # Legacy untyped semantic reports may contain finite out-of-range cutoffs.
         requires_range = "fuzzy" in methods or (typed_threshold and "semantic" in methods)
         if requires_range and not 0 <= threshold <= 1:
