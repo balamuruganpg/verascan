@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from verascan.benchmarks import (
@@ -18,9 +19,14 @@ from verascan.loaders import DataInput, _is_file_path_syntax
 from verascan.report import ContaminationReport, MatchRecord
 
 
+def _is_synthetic_row(row: dict[str, Any]) -> bool:
+    value = row.get("synthetic")
+    return isinstance(value, (bool, np.bool_)) and bool(value)
+
+
 def _benchmark_row_label(row: dict[str, Any]) -> str:
     name = str(row.get("benchmark", "unknown"))
-    return f"{name} (synthetic)" if row.get("synthetic") is True else name
+    return f"{name} (synthetic)" if _is_synthetic_row(row) else name
 
 
 @dataclass
@@ -111,7 +117,7 @@ class AuditReport(ContaminationReport):
     def to_dict(self) -> dict[str, Any]:
         """Serialise the report to a plain dict, including benchmark breakdowns."""
         data = super().to_dict()
-        data["synthetic"] = any(row.get("synthetic") is True for row in self.eval_records or [])
+        data["synthetic"] = any(_is_synthetic_row(row) for row in self.eval_records or [])
         data["benchmarks"] = self._benchmark_labels()
         data["benchmark_counts"] = self.benchmark_counts
         if self.eval_records is not None:

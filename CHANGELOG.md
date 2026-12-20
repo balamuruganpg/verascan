@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.22] - 2026-12-20
+
+### Fixed
+
+- GPU audits give identical semantic inputs a perfect score before applying
+  the similarity cutoff.
+- Exported contamination rates retain extra precision when their rounded
+  values would change the exact row-count percentage label.
+- Audit reports recognize nullable pandas boolean benchmark metadata when
+  counting genuine and synthetic rows and matching pairs.
+
 ## [0.7.21] - 2026-12-20
 
 ### Fixed

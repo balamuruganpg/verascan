@@ -210,7 +210,13 @@ def _gpu_matches(
         for row, (row_scores, row_indices) in enumerate(zip(scores, indices)):
             for raw_score, raw_index in zip(row_scores, row_indices):
                 score, train_index = float(raw_score), int(raw_index)
-                if train_index < 0 or not math.isfinite(score) or score < threshold:
+                if train_index < 0 or not math.isfinite(score):
+                    continue
+                # Identical texts have perfect similarity even when the
+                # float32 self-product of their normalized embeddings is lower.
+                if eval_texts[offset + row] == train[train_index]:
+                    score = 1.0
+                if score < threshold:
                     continue
                 score = min(score, 1.0)
                 matches.append(

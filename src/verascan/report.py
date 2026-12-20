@@ -494,19 +494,22 @@ def format_contamination_rate(rate: float | Decimal | Fraction) -> str:
 
 
 def calculate_contamination_rate(flagged: int, eval_size: int) -> float | Decimal:
-    """Return the fraction of evaluation examples flagged by any method."""
-    rate = flagged / eval_size if eval_size else 0.0
+    """Return the row fraction with enough precision for its percentage label."""
+    if not flagged or not eval_size:
+        return 0.0
+    fraction = Fraction(flagged, eval_size)
+    rate: float | Decimal = flagged / eval_size
     # An exact subnormal fraction can round up to the smallest normal float.
-    if (
-        flagged
-        and eval_size
-        and rate <= sys.float_info.min
-        and Fraction(flagged, eval_size) < sys.float_info.min
-    ):
+    if rate <= sys.float_info.min and fraction < sys.float_info.min:
         # Use the usual 28 digits of precision even when a caller has set
         # narrower exponent limits, reduced precision or enabled traps.
         context = Context(prec=28, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[])
-        return context.divide(Decimal(flagged), Decimal(eval_size))
+        rate = context.divide(Decimal(flagged), Decimal(eval_size))
+    # Preserve the usual numeric rate whenever it formats to the row-count
+    # label. Either binary64 or 28-digit Decimal division can hide a half-tie.
+    precise_rate = _fraction_decimal(fraction)
+    if format_contamination_rate(rate) != format_contamination_rate(precise_rate):
+        return precise_rate
     return rate
 
 
