@@ -8,6 +8,7 @@ import math
 import subprocess
 import sys
 from decimal import Decimal, InvalidOperation, localcontext
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,9 +25,11 @@ from verascan.loaders import (
     _parse_json_float,
 )
 from verascan.report import (
+    _fraction_decimal,
     _validate_report_match_score,
     calculate_contamination_rate,
     contamination_status,
+    format_contamination_rate,
 )
 
 _PRECISE_REPORT_FIELDS = {"threshold", "contamination_rate"}
@@ -37,7 +40,13 @@ def report_metrics(data: dict[str, Any]) -> tuple[int, float | Decimal, str]:
     """Calculate report metrics from match rows, including for older exports."""
     matches = data["matches"]
     flagged = len({match["eval_index"] for match in matches})
-    rate = calculate_contamination_rate(flagged, data["eval_size"])
+    eval_size = data["eval_size"]
+    rate = calculate_contamination_rate(flagged, eval_size)
+    precise_rate = _fraction_decimal(Fraction(flagged, eval_size) if eval_size else Fraction(0))
+    # Keep the usual numeric rate whenever it formats to the exact row-count
+    # label. Retain additional precision when binary64 would change that label.
+    if format_contamination_rate(rate) != format_contamination_rate(precise_rate):
+        rate = precise_rate
     return flagged, rate, contamination_status(len(matches), rate)
 
 

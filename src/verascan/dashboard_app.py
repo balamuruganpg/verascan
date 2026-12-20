@@ -6,7 +6,6 @@ import html
 import math
 import sys
 from decimal import Decimal
-from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +65,7 @@ cutoff_scores = pd.Series(
     [match.get("raw_score", match["score"]) for match in data["matches"]], dtype=object
 )
 flagged, rate, status = report_metrics(data)
-rate_label = format_contamination_rate(Fraction(flagged, data["eval_size"] or 1))
+rate_label = format_contamination_rate(rate)
 rate_percent = _decimal_percent(rate) if isinstance(rate, Decimal) else rate * 100
 tone = status.lower()
 methods = list(dict.fromkeys(data.get("methods_used", []) + frame["method"].tolist()))

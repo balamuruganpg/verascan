@@ -18,20 +18,27 @@ from verascan.loaders import DataInput, _is_file_path_syntax
 from verascan.report import ContaminationReport, MatchRecord
 
 
+def _benchmark_row_label(row: dict[str, Any]) -> str:
+    name = str(row.get("benchmark", "unknown"))
+    return f"{name} (synthetic)" if row.get("synthetic") is True else name
+
+
 @dataclass
 class AuditReport(ContaminationReport):
     """Contamination report specialized for public benchmark audits."""
 
     benchmarks: list[str] = field(default_factory=list)
 
-    def _benchmark_labels(self) -> dict[str, str]:
-        records = self.eval_records or []
-        names = dict.fromkeys(self.benchmarks)
-        names.update(dict.fromkeys(str(row.get("benchmark", "unknown")) for row in records))
-        stand_ins = {
-            str(row.get("benchmark", "unknown")) for row in records if row.get("synthetic") is True
-        }
-        return {name: f"{name} (synthetic)" if name in stand_ins else name for name in names}
+    def _benchmark_labels(self) -> list[str]:
+        # Preserve the declared benchmark order, including benchmarks with no
+        # rows, and include each variant actually present in the evaluation set.
+        labels_by_name: dict[str, dict[str, None]] = {name: {} for name in self.benchmarks}
+        for row in self.eval_records or []:
+            name = str(row.get("benchmark", "unknown"))
+            labels_by_name.setdefault(name, {})[_benchmark_row_label(row)] = None
+        return list(dict.fromkeys(
+            label for name, labels in labels_by_name.items() for label in (labels or [name])
+        ))
 
     @property
     def benchmark_counts(self) -> dict[str, int]:
@@ -41,24 +48,24 @@ class AuditReport(ContaminationReport):
         (synthetic stand-ins use ``"gsm8k (synthetic)"``).
         """
         labels = self._benchmark_labels()
-        counts = dict.fromkeys(labels.values(), 0)
+        counts = dict.fromkeys(labels, 0)
         if self.eval_records is None:
             return counts
         for idx in self.contaminated_indices():
             if idx < len(self.eval_records):
-                label = labels[str(self.eval_records[idx].get("benchmark", "unknown"))]
+                label = _benchmark_row_label(self.eval_records[idx])
                 counts[label] += 1
         return counts
 
     def by_benchmark(self) -> dict[str, list[MatchRecord]]:
         """Return matches grouped by the same benchmark label as the JSON report."""
         labels = self._benchmark_labels()
-        grouped: dict[str, list[MatchRecord]] = {label: [] for label in labels.values()}
+        grouped: dict[str, list[MatchRecord]] = {label: [] for label in labels}
         if self.eval_records is None:
             return grouped
         for match in self.matches:
             if match.eval_index < len(self.eval_records):
-                label = labels[str(self.eval_records[match.eval_index].get("benchmark", "unknown"))]
+                label = _benchmark_row_label(self.eval_records[match.eval_index])
                 grouped[label].append(match)
         return grouped
 
@@ -72,7 +79,7 @@ class AuditReport(ContaminationReport):
             "  Verascan Benchmark Audit Report",
             "=" * 47,
             f"  Train size      : {self.train_size:,}",
-            f"  Benchmarks      : {', '.join(labels.values())}",
+            f"  Benchmarks      : {', '.join(labels)}",
             f"  Eval size       : {self.eval_size:,}",
             f"  Methods         : {', '.join(self.methods_used)}",
             *[f"  {label:<16}: {value}" for label, value in self.matching_criteria],
@@ -104,16 +111,14 @@ class AuditReport(ContaminationReport):
     def to_dict(self) -> dict[str, Any]:
         """Serialise the report to a plain dict, including benchmark breakdowns."""
         data = super().to_dict()
-        labels = self._benchmark_labels()
-        data["synthetic"] = any(name != label for name, label in labels.items())
-        data["benchmarks"] = list(dict.fromkeys(labels.values()))
+        data["synthetic"] = any(row.get("synthetic") is True for row in self.eval_records or [])
+        data["benchmarks"] = self._benchmark_labels()
         data["benchmark_counts"] = self.benchmark_counts
         if self.eval_records is not None:
             for match_dict in data.get("matches", []):
                 idx = match_dict.get("eval_index")
                 if idx is not None and idx < len(self.eval_records):
-                    name = str(self.eval_records[idx].get("benchmark", "unknown"))
-                    match_dict["benchmark"] = labels[name]
+                    match_dict["benchmark"] = _benchmark_row_label(self.eval_records[idx])
         return data
 
 

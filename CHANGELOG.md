@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.21] - 2026-12-20
+
+### Fixed
+
+- Exact and n-gram report exports preserve mixed-score membership at recurring
+  fractional cutoffs.
+- Fuzzy scores round exact MinHash permutation ratios to four decimals.
+- Dashboard metric rates format to the same percentages as exact row counts.
+- Audit reports count genuine and synthetic evaluation rows and matching pairs
+  under their individual benchmark labels.
+
 ## [0.7.20] - 2026-12-20
 
 ### Fixed

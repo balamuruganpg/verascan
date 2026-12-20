@@ -7,6 +7,7 @@ above the threshold, so it is not used to decide membership.
 
 from __future__ import annotations
 
+from fractions import Fraction
 from functools import lru_cache
 from itertools import product
 from numbers import Integral
@@ -143,40 +144,43 @@ def find_fuzzy_matches(
     ):
         eval_parts = fold_parts(eval_text)
         eval_deleted, eval_spaced = _signature_pair(eval_parts, num_perm)
-        deleted_scores = (signatures == eval_deleted).mean(axis=1)
-        spaced_scores = (spaced_signatures == eval_spaced).mean(axis=1)
-        scores = np.maximum(deleted_scores, spaced_scores)
+        deleted_counts = (signatures == eval_deleted).sum(axis=1)
+        spaced_counts = (spaced_signatures == eval_spaced).sum(axis=1)
+        counts = np.maximum(deleted_counts, spaced_counts)
         # Compare literal and space readings in both directions.
         identifier = space_identifier_separators(eval_parts.spaced)
         if identifier != eval_parts.spaced:
             alternate = signature(identifier)
-            scores = np.maximum(scores, (spaced_signatures == alternate).mean(axis=1))
+            counts = np.maximum(counts, (spaced_signatures == alternate).sum(axis=1))
         else:
             alternate = eval_spaced
         for train_idx, train_identifier in train_identifiers.items():
-            scores[train_idx] = max(
-                scores[train_idx],
-                (train_identifier == eval_spaced).mean(),
-                (train_identifier == alternate).mean(),
+            counts[train_idx] = max(
+                counts[train_idx],
+                (train_identifier == eval_spaced).sum(),
+                (train_identifier == alternate).sum(),
             )
         candidates = range(len(train_texts)) if eval_parts.has_soft else soft_train
         for train_idx in candidates:
-            if scores[train_idx] >= 1.0:
+            if counts[train_idx] == num_perm:
                 continue
             for train_layout, eval_layout in product(
                 layouts(train_texts[train_idx]), layouts(eval_text)
             ):
                 for left, right in aligned_readings(train_layout, eval_layout):
-                    estimate = 1.0 if left == right else (signature(left) == signature(right)).mean()
-                    scores[train_idx] = max(scores[train_idx], estimate)
-                if scores[train_idx] >= 1.0:
+                    count = num_perm if left == right else (signature(left) == signature(right)).sum()
+                    counts[train_idx] = max(counts[train_idx], count)
+                if counts[train_idx] == num_perm:
                     break
+        # Preserve the binary64 estimate for membership, while rounding the
+        # stored score from the exact number of agreeing permutations.
+        scores = counts / num_perm
         for train_idx in np.flatnonzero(scores >= comparison_threshold):
             # ``stored_similarity`` keeps the four-decimal score on the
             # admitting side of ``threshold``. Rounding 0.765625 down to
             # 0.7656 would hide a pair this scan just accepted.
             raw_score = float(scores[train_idx])
-            admitted = stored_similarity(raw_score, comparison_threshold)
+            admitted = stored_similarity(Fraction(int(counts[train_idx]), num_perm), comparison_threshold)
             matches.append(
                 MatchRecord(
                     eval_index=eval_idx,

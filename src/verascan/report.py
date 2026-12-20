@@ -259,7 +259,7 @@ def _word_diff_opcodes(
     return train_spans, eval_spans, _align_words(train_words, eval_words)
 
 
-def stored_similarity(score: float, threshold: float) -> float:
+def stored_similarity(score: float | Fraction, threshold: float) -> float:
     """Four-decimal similarity that stays faithful to the admitting comparison.
 
     Fuzzy Jaccard estimates and semantic cosines use this one rule:
@@ -276,8 +276,10 @@ def stored_similarity(score: float, threshold: float) -> float:
     # The effective cutoff is also used for admission and Fraction exports.
     # Equivalent cutoffs must produce identical stored scores on replay.
     threshold = binary64_cutoff(threshold)
-    clamped = max(-1.0, min(1.0, float(score)))
-    stored = round(clamped, 4)
+    # MinHash counts provide an exact ratio; cosine scores are binary64.
+    value = score if isinstance(score, Fraction) else float(score)
+    clamped = max(-1, min(1, value))
+    stored = float(round(clamped, 4))
     if clamped < 1.0 and stored >= 1.0:
         stored = 0.9999
     if stored < threshold:
@@ -285,7 +287,7 @@ def stored_similarity(score: float, threshold: float) -> float:
         if bumped > 1.0:
             bumped = 1.0
         if (bumped >= 1.0 and clamped < 1.0) or bumped < threshold:
-            return clamped
+            return float(clamped)
         stored = bumped
     return stored
 
@@ -367,26 +369,28 @@ def binary64_cutoff(threshold: float | Decimal | Fraction) -> float:
     return math.nextafter(rounded, math.inf) if comparison < threshold else rounded
 
 
-def _scored_fraction_cutoff(threshold: Fraction, matches: Sequence[MatchRecord]) -> float | Decimal:
+def _fraction_report_cutoff(
+    threshold: Fraction, matches: Sequence[MatchRecord], *, uses_similarity: bool
+) -> float | Decimal:
     """Serialize a cutoff preserving admission for both float and Decimal scores."""
     fraction = _python_fraction(threshold)
-    cutoff = binary64_cutoff(fraction)
-    precise: Decimal | None = None
+    if uses_similarity and not any(
+        isinstance(match.score if match.raw_score is None else match.raw_score, Decimal)
+        for match in matches
+    ):
+        return binary64_cutoff(fraction)
+
+    # A terminating fraction is exact. Round a recurring fraction upward so
+    # that excluded Decimal scores remain excluded, then cap the approximation
+    # at the admitting binary64 cutoff and any admitted Decimal scores.
+    precise = _fraction_decimal(fraction, rounding=ROUND_CEILING)
+    if -1 <= fraction <= 1:
+        precise = min(precise, Decimal.from_float(binary64_cutoff(fraction)))
     for match in matches:
         score = match.score if match.raw_score is None else match.raw_score
-        if isinstance(score, Decimal):
-            if precise is None:
-                # A terminating fraction is exact; for a recurring fraction,
-                # round upward without exceeding the admitting float cutoff.
-                precise = min(
-                    _fraction_decimal(fraction, rounding=ROUND_CEILING),
-                    Decimal.from_float(cutoff),
-                )
-            if score >= fraction:
-                # Even a very close Decimal hit must survive rounding a
-                # recurring fraction to a finite decimal representation.
-                precise = min(precise, score)
-    return cutoff if precise is None else precise
+        if isinstance(score, Decimal) and score >= fraction:
+            precise = min(precise, score)
+    return precise
 
 
 def format_match_score(
@@ -451,6 +455,10 @@ def format_contamination_rate(rate: float | Decimal | Fraction) -> str:
     """Format contamination rate as a percentage string, never showing '0.0%' if rate > 0."""
     if isinstance(rate, Fraction):
         rate = _fraction_decimal(rate)
+    elif isinstance(rate, float):
+        # Rates exposed as floats use their decimal spelling for display.
+        # This avoids binary multiplication shifting a decimal half-tie.
+        rate = Decimal(str(rate))
     if rate <= 0:
         return "0.0%"
     pct = _decimal_percent(rate) if isinstance(rate, Decimal) else rate * 100
@@ -709,10 +717,8 @@ class ContaminationReport:
         elif isinstance(threshold, np.integer):
             threshold = int(threshold)
         elif isinstance(threshold, Fraction):
-            threshold = (
-                _scored_fraction_cutoff(threshold, self.matches)
-                if uses_similarity
-                else _fraction_decimal(threshold)
+            threshold = _fraction_report_cutoff(
+                threshold, self.matches, uses_similarity=uses_similarity
             )
         if isinstance(threshold, int) and abs(threshold) > sys.float_info.max:
             threshold = Decimal(threshold)
