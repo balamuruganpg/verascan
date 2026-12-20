@@ -27,11 +27,16 @@ from verascan.loaders import (
     validate_output_paths,
 )
 from verascan.report import (
-    calculate_contamination_rate,
     format_contamination_rate,
     matching_criteria,
     validate_report_threshold,
 )
+
+
+def _format_split_percentage(count: int, total: int) -> str:
+    """Format one decimal place from the exact fraction of input rows."""
+    whole, tenth = divmod(round(Fraction(count * 1000, total or 1)), 10)
+    return f"{whole}.{tenth}%"
 
 
 @dataclass(frozen=True)
@@ -76,8 +81,9 @@ class SplitResult:
             f"  Seed            : {self.seed}",
             "-" * 47,
             f"  Train split     : {self.train_size:,} samples "
-            f"({self.train_size / max(1, self.total_samples):.1%} of input)",
-            f"  Eval split      : {self.eval_size:,} samples ({self.eval_ratio:.1%} of input)",
+            f"({_format_split_percentage(self.train_size, self.total_samples)} of input)",
+            f"  Eval split      : {self.eval_size:,} samples "
+            f"({_format_split_percentage(self.eval_size, self.total_samples)} of input)",
             f"  Dropped rows    : {dropped:,}",
             f"  Purified leakage: {self.moved_count:,} candidate eval samples moved to train",
             f"  Residual leakage: {residual}",
@@ -340,9 +346,7 @@ def _ngram_blind_residual(
     short_reason = f"ngram cannot compare rows shorter than {ngram_n} words"
 
     def percent(indices: set[int]) -> str:
-        return format_contamination_rate(
-            calculate_contamination_rate(len(indices), len(eval_texts))
-        )
+        return format_contamination_rate(Fraction(len(indices), len(eval_texts)))
 
     messages: list[str] = []
     exact_indices: set[int] = set()

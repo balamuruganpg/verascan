@@ -75,6 +75,29 @@ def _parse_precise_report_field(key: str, value: Any, *, decimal_threshold: bool
     return value
 
 
+def _parse_match_decimal_zeros(value: Any) -> Any:
+    """Restore typed integer negative zeros before generic JSON decoding."""
+    if not isinstance(value, list):
+        return value
+    matches = []
+    for row in value:
+        if isinstance(row, _JSONObject):
+            fields = dict(row.pairs)
+            row = _JSONObject([
+                (
+                    key,
+                    Decimal("-0") if (
+                        key in _PRECISE_MATCH_FIELDS
+                        and isinstance(item, _JSONNegativeZero)
+                        and fields.get(f"{key}_type") == "decimal"
+                    ) else item,
+                )
+                for key, item in row.pairs
+            ])
+        matches.append(row)
+    return matches
+
+
 def load_report(path: str) -> dict[str, Any]:
     """Read and validate JSON reports, including the 0.5.0 export schema."""
     location = f"in Verascan JSON report '{path}'"
@@ -89,17 +112,14 @@ def load_report(path: str) -> dict[str, Any]:
 
     if isinstance(parsed, _JSONObject):
         decimal_threshold = dict(parsed.pairs).get("threshold_type") == "decimal"
-        parsed = _JSONObject(
-            [
-                (
-                    key,
-                    _parse_precise_report_field(key, value, decimal_threshold=decimal_threshold)
-                    if key in _PRECISE_REPORT_FIELDS
-                    else value,
-                )
-                for key, value in parsed.pairs
-            ]
-        )
+        fields = []
+        for key, value in parsed.pairs:
+            if key in _PRECISE_REPORT_FIELDS:
+                value = _parse_precise_report_field(key, value, decimal_threshold=decimal_threshold)
+            elif key == "matches":
+                value = _parse_match_decimal_zeros(value)
+            fields.append((key, value))
+        parsed = _JSONObject(fields)
     data = _decode_json_value(parsed, location, include_fields=True, preserve_decimals=True)
     try:
         _validate_report(data)

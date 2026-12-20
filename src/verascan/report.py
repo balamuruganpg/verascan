@@ -11,7 +11,15 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, localcontext
+from decimal import (
+    MAX_EMAX,
+    MIN_EMIN,
+    ROUND_CEILING,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    localcontext,
+)
 from fractions import Fraction
 from numbers import Real
 from pathlib import Path
@@ -304,7 +312,7 @@ def _python_fraction(value: Fraction) -> Fraction:
     return Fraction(int(value.numerator), int(value.denominator))
 
 
-def _fraction_decimal(value: Fraction) -> Decimal:
+def _fraction_decimal(value: Fraction, *, rounding: str = ROUND_HALF_EVEN) -> Decimal:
     """Convert a fraction with enough precision for an exact terminating decimal."""
     fraction = _python_fraction(value)
     numerator = Decimal(fraction.numerator)
@@ -314,7 +322,7 @@ def _fraction_decimal(value: Fraction) -> Decimal:
     # terminating decimals. Recurring fractions retain a precise approximation.
     precision = len(numerator.as_tuple().digits) + max(28, fraction.denominator.bit_length())
     context = Context(
-        prec=precision, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[]
+        prec=precision, rounding=rounding, Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[]
     )
     return context.divide(numerator, Decimal(fraction.denominator))
 
@@ -357,6 +365,28 @@ def binary64_cutoff(threshold: float | Decimal | Fraction) -> float:
     # traps implicit Decimal/float operations.
     comparison = Decimal.from_float(rounded) if isinstance(threshold, Decimal) else rounded
     return math.nextafter(rounded, math.inf) if comparison < threshold else rounded
+
+
+def _scored_fraction_cutoff(threshold: Fraction, matches: Sequence[MatchRecord]) -> float | Decimal:
+    """Serialize a cutoff preserving admission for both float and Decimal scores."""
+    fraction = _python_fraction(threshold)
+    cutoff = binary64_cutoff(fraction)
+    precise: Decimal | None = None
+    for match in matches:
+        score = match.score if match.raw_score is None else match.raw_score
+        if isinstance(score, Decimal):
+            if precise is None:
+                # A terminating fraction is exact; for a recurring fraction,
+                # round upward without exceeding the admitting float cutoff.
+                precise = min(
+                    _fraction_decimal(fraction, rounding=ROUND_CEILING),
+                    Decimal.from_float(cutoff),
+                )
+            if score >= fraction:
+                # Even a very close Decimal hit must survive rounding a
+                # recurring fraction to a finite decimal representation.
+                precise = min(precise, score)
+    return cutoff if precise is None else precise
 
 
 def format_match_score(
@@ -417,8 +447,10 @@ def _below_high_contamination_rate(rate: float | Decimal) -> bool:
     return rate < cutoff
 
 
-def format_contamination_rate(rate: float | Decimal) -> str:
+def format_contamination_rate(rate: float | Decimal | Fraction) -> str:
     """Format contamination rate as a percentage string, never showing '0.0%' if rate > 0."""
+    if isinstance(rate, Fraction):
+        rate = _fraction_decimal(rate)
     if rate <= 0:
         return "0.0%"
     pct = _decimal_percent(rate) if isinstance(rate, Decimal) else rate * 100
@@ -586,7 +618,8 @@ class ContaminationReport:
     @property
     def formatted_contamination_rate(self) -> str:
         """Contamination rate formatted as a percentage string, never showing '0.0%' if matches exist."""
-        return format_contamination_rate(self.contamination_rate)
+        rate = Fraction(len(self.contaminated_indices()), self.eval_size) if self.eval_size else Fraction(0)
+        return format_contamination_rate(rate)
 
     @property
     def contamination_status(self) -> str:
@@ -655,6 +688,10 @@ class ContaminationReport:
         )
         if uses_similarity:
             validate_similarity_threshold(self.threshold, "Report threshold")
+        for match in self.matches:
+            _validate_report_match_score(match.score, "score")
+            if match.raw_score is not None:
+                _validate_report_match_score(match.raw_score, "raw_score")
         threshold: float | Decimal = self.threshold
         if isinstance(threshold, np.floating):
             rounded = float(threshold)
@@ -672,17 +709,13 @@ class ContaminationReport:
         elif isinstance(threshold, np.integer):
             threshold = int(threshold)
         elif isinstance(threshold, Fraction):
-            # Similarity scans replay the admitting binary64 cutoff. Unscored
-            # scans can preserve terminating fractions as exact JSON decimals.
             threshold = (
-                binary64_cutoff(threshold) if uses_similarity else _fraction_decimal(threshold)
+                _scored_fraction_cutoff(threshold, self.matches)
+                if uses_similarity
+                else _fraction_decimal(threshold)
             )
         if isinstance(threshold, int) and abs(threshold) > sys.float_info.max:
             threshold = Decimal(threshold)
-        for match in self.matches:
-            _validate_report_match_score(match.score, "score")
-            if match.raw_score is not None:
-                _validate_report_match_score(match.raw_score, "raw_score")
         return {
             "version": __version__,
             "train_size": self.train_size,
@@ -771,7 +804,7 @@ class ContaminationReport:
             status=self.contamination_status,
             criteria=self.matching_criteria,
             flagged_examples=len(self.contaminated_indices()),
-            contamination_pct=format_contamination_rate(report["contamination_rate"]),
+            contamination_pct=self.formatted_contamination_rate,
             contamination_pct_raw=(
                 _decimal_percent(report["contamination_rate"])
                 if isinstance(report["contamination_rate"], Decimal)

@@ -15,6 +15,7 @@ import string
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from fractions import Fraction
 from functools import cached_property, lru_cache
 from numbers import Integral
 
@@ -78,7 +79,7 @@ def _stored_overlap(overlap: int, total: int) -> float:
         return 0.0
     if overlap >= total:
         return 1.0
-    stored = round(overlap / total, 4)
+    stored = float(round(Fraction(overlap, total), 4))
     if stored <= 0.0:
         return 0.0001
     if stored >= 1.0:

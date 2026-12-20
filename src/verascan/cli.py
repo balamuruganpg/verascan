@@ -110,7 +110,7 @@ def _distinct_fail_percents(
 ) -> tuple[str, str]:
     """Keep the displayed rate strictly above the displayed failing limit."""
     limit = fail_above if isinstance(fail_above, Decimal) else Decimal(str(fail_above))
-    rate_text = format_contamination_rate(rate)
+    rate_text = format_contamination_rate(exact_rate if exact_rate is not None else rate)
     threshold_text = _format_gate_percent(limit)
     # Rounding a percentage at the exponent boundary can also make its
     # printed exponent too large for Decimal to parse back.
@@ -163,7 +163,7 @@ def _fail_gate(
             report.contamination_rate, fail_above, exact_rate=exact_rate
         )
     else:
-        rate_text, threshold_text = format_contamination_rate(report.contamination_rate), extreme_percent
+        rate_text, threshold_text = report.formatted_contamination_rate, extreme_percent
     typer.secho(
         f"\n✘ FAIL: Contamination rate {rate_text} exceeds threshold {threshold_text}",
         fg=typer.colors.RED,

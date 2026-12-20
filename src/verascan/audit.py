@@ -25,15 +25,13 @@ class AuditReport(ContaminationReport):
     benchmarks: list[str] = field(default_factory=list)
 
     def _benchmark_labels(self) -> dict[str, str]:
+        records = self.eval_records or []
+        names = dict.fromkeys(self.benchmarks)
+        names.update(dict.fromkeys(str(row.get("benchmark", "unknown")) for row in records))
         stand_ins = {
-            row["benchmark"] for row in self.eval_records or [] if row.get("synthetic") is True
+            str(row.get("benchmark", "unknown")) for row in records if row.get("synthetic") is True
         }
-        return {
-            name: f"{name} (synthetic)" if name in stand_ins else name for name in self.benchmarks
-        }
-
-    def _label(self, name: str) -> str:
-        return self._benchmark_labels().get(name, name)
+        return {name: f"{name} (synthetic)" if name in stand_ins else name for name in names}
 
     @property
     def benchmark_counts(self) -> dict[str, int]:
@@ -43,27 +41,25 @@ class AuditReport(ContaminationReport):
         (synthetic stand-ins use ``"gsm8k (synthetic)"``).
         """
         labels = self._benchmark_labels()
-        counts = {labels[name]: 0 for name in self.benchmarks}
+        counts = dict.fromkeys(labels.values(), 0)
         if self.eval_records is None:
             return counts
         for idx in self.contaminated_indices():
             if idx < len(self.eval_records):
-                label = self._label(str(self.eval_records[idx].get("benchmark", "unknown")))
-                counts[label] = counts.get(label, 0) + 1
+                label = labels[str(self.eval_records[idx].get("benchmark", "unknown"))]
+                counts[label] += 1
         return counts
 
     def by_benchmark(self) -> dict[str, list[MatchRecord]]:
         """Return matches grouped by the same benchmark label as the JSON report."""
         labels = self._benchmark_labels()
-        grouped: dict[str, list[MatchRecord]] = {labels[name]: [] for name in self.benchmarks}
+        grouped: dict[str, list[MatchRecord]] = {label: [] for label in labels.values()}
         if self.eval_records is None:
             return grouped
         for match in self.matches:
             if match.eval_index < len(self.eval_records):
-                label = self._label(
-                    str(self.eval_records[match.eval_index].get("benchmark", "unknown"))
-                )
-                grouped.setdefault(label, []).append(match)
+                label = labels[str(self.eval_records[match.eval_index].get("benchmark", "unknown"))]
+                grouped[label].append(match)
         return grouped
 
     def summary(self) -> str:
@@ -94,13 +90,10 @@ class AuditReport(ContaminationReport):
         if self.semantic_count:
             lines.append(f"    Semantic hits : {self.semantic_count}")
 
-        if self.benchmarks:
+        if labels:
             lines.append("-" * 47)
             lines.append("  Benchmark Contamination:")
-            bm_counts = self.benchmark_counts
-            for bm in self.benchmarks:
-                label = labels[bm]
-                c = bm_counts.get(label, 0)
+            for label, c in self.benchmark_counts.items():
                 lines.append(f"    - {label:<12}: {c} contaminated")
 
         lines.append("=" * 47)
@@ -113,16 +106,14 @@ class AuditReport(ContaminationReport):
         data = super().to_dict()
         labels = self._benchmark_labels()
         data["synthetic"] = any(name != label for name, label in labels.items())
-        data["benchmarks"] = [labels[name] for name in self.benchmarks]
-        data["benchmark_counts"] = {
-            labels[name]: self.benchmark_counts.get(labels[name], 0) for name in self.benchmarks
-        }
+        data["benchmarks"] = list(dict.fromkeys(labels.values()))
+        data["benchmark_counts"] = self.benchmark_counts
         if self.eval_records is not None:
             for match_dict in data.get("matches", []):
                 idx = match_dict.get("eval_index")
                 if idx is not None and idx < len(self.eval_records):
-                    name = self.eval_records[idx].get("benchmark", "unknown")
-                    match_dict["benchmark"] = labels.get(name, name)
+                    name = str(self.eval_records[idx].get("benchmark", "unknown"))
+                    match_dict["benchmark"] = labels[name]
         return data
 
 

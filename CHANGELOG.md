@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.20] - 2026-12-20
+
+### Fixed
+
+- Fraction cutoffs preserve Decimal and binary64 match membership across JSON
+  export and reload.
+- Typed Decimal match scores retain the sign of a JSON integer `-0`.
+- N-gram overlap scores round exact window ratios to four decimal places.
+- Split summaries and contamination percentages round exact row-count ratios.
+- Audit exports include benchmark counts and pair filters inferred from
+  evaluation records.
+
 ## [0.7.19] - 2026-12-20
 
 ### Fixed
