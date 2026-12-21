@@ -135,16 +135,21 @@ def _gpu_matches(
         )
         logger.warning("FAISS-GPU not available (%s). Embeddings still on CUDA.", reason)
 
-    def build_index(gpu: bool) -> tuple[Any, Any]:
+    k = min(10, len(train))
+    eval_text_set = set(eval_texts)
+
+    def build_index(gpu: bool) -> tuple[Any, Any, dict[str, list[int]]]:
         index: Any = None
         resources: Any = None  # Must live as long as the GPU index.
+        identical_rows: dict[str, list[int]] = {}
         for offset in tqdm(
             range(0, len(train), batch_size),
             desc="Embed/index train (CUDA)",
             disable=not show_progress,
             unit="batch",
         ):
-            vectors = encode(train[offset : offset + batch_size])
+            batch = train[offset : offset + batch_size]
+            vectors = encode(batch)
             if index is None:
                 index = faiss.IndexFlatIP(vectors.shape[1])
                 if gpu:
@@ -166,11 +171,19 @@ def _gpu_matches(
                 if not gpu:
                     raise
                 raise _GpuIndexError(str(exc)) from exc
-        return index, resources
+            # Identical texts have perfect similarity, even if float32
+            # rounding keeps them out of FAISS's nearest neighbors.
+            # Retain at most k finite training rows per evaluation text.
+            for row, text in enumerate(batch):
+                if text in eval_text_set:
+                    rows = identical_rows.setdefault(text, [])
+                    if len(rows) < k and np.isfinite(vectors[row]).all():
+                        rows.append(offset + row)
+        return index, resources, identical_rows
 
     if using_gpu:
         try:
-            index, resources = build_index(True)
+            index, resources, identical_rows = build_index(True)
         except _GpuIndexError as exc:
             logger.warning(
                 "FAISS GPU index failed (%s); falling back to FAISS-CPU. Embeddings remain on CUDA.",
@@ -179,9 +192,8 @@ def _gpu_matches(
             using_gpu = False
     # Leave the handler first: exception tracebacks can retain GPU allocations.
     if not using_gpu:
-        index, resources = build_index(False)
+        index, resources, identical_rows = build_index(False)
 
-    k = min(10, len(train))
     matches: list[MatchRecord] = []
     for offset in tqdm(
         range(0, len(eval_texts), batch_size),
@@ -205,25 +217,38 @@ def _gpu_matches(
             using_gpu = False
             search_failed = True
         if search_failed:
-            index, resources = build_index(False)
+            index, resources, identical_rows = build_index(False)
             scores, indices = index.search(vectors, k)
         for row, (row_scores, row_indices) in enumerate(zip(scores, indices)):
+            eval_text = eval_texts[offset + row]
+            candidates: dict[int, float] = {}
             for raw_score, raw_index in zip(row_scores, row_indices):
                 score, train_index = float(raw_score), int(raw_index)
                 if train_index < 0 or not math.isfinite(score):
                     continue
                 # Identical texts have perfect similarity even when the
                 # float32 self-product of their normalized embeddings is lower.
-                if eval_texts[offset + row] == train[train_index]:
+                if eval_text == train[train_index]:
                     score = 1.0
+                candidates[train_index] = min(score, 1.0)
+            if eval_text in identical_rows and np.isfinite(vectors[row]).all():
+                for train_index in identical_rows[eval_text]:
+                    candidates.setdefault(train_index, 1.0)
+            # Select the capped neighbors using adjusted similarities. Prefer
+            # identical text if rounding also gives a distinct row a score of 1.
+            ranked = sorted(
+                candidates.items(),
+                key=lambda item: (item[1], train[item[0]] == eval_text),
+                reverse=True,
+            )
+            for train_index, score in ranked[:k]:
                 if score < threshold:
                     continue
-                score = min(score, 1.0)
                 matches.append(
                     MatchRecord(
                         eval_index=offset + row,
                         train_index=train_index,
-                        eval_text=eval_texts[offset + row],
+                        eval_text=eval_text,
                         train_text=train[train_index],
                         score=stored_similarity(score, threshold),
                         method="semantic",

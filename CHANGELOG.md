@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.23] - 2026-12-21
+
+### Fixed
+
+- GPU audits rank identical semantic inputs at their perfect score before
+  applying the ten-neighbor cap.
+- Report and split summaries preserve NumPy similarity threshold precision,
+  including HTML and PDF exports.
+
 ## [0.7.22] - 2026-12-20
 
 ### Fixed

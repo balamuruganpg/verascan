@@ -524,13 +524,32 @@ def threshold_methods(methods: Sequence[str]) -> list[str]:
     return [method for method in methods if method in {"fuzzy", "semantic"}]
 
 
+def _numpy_float_cutoff(threshold: np.floating[Any]) -> float | Decimal:
+    """Represent a NumPy floating cutoff without losing its precision."""
+    rounded = float(threshold)
+    if np.isfinite(threshold) and threshold != rounded:
+        # A longdouble's shortest spelling can coincide with the rounded
+        # float's spelling while their values straddle a score.
+        numerator, denominator = threshold.as_integer_ratio()
+        # The denominator is a power of two. Build its exact decimal
+        # expansion without depending on the caller's Decimal context.
+        places = denominator.bit_length() - 1
+        coefficient = Decimal(numerator * 5**places).as_tuple()
+        return Decimal((coefficient.sign, coefficient.digits, -places))
+    return rounded
+
+
 def matching_criteria(methods: Sequence[str], threshold: float) -> list[tuple[str, str]]:
     """Describe the criterion for engines with similarity or overlap scores."""
     criteria = []
     scored_methods = threshold_methods(methods)
     if scored_methods:
         try:
-            label = str(threshold)
+            label = (
+                str(_numpy_float_cutoff(threshold))
+                if isinstance(threshold, np.floating)
+                else str(threshold)
+            )
         except ValueError:
             if not isinstance(threshold, Fraction):
                 raise
@@ -705,18 +724,7 @@ class ContaminationReport:
                 _validate_report_match_score(match.raw_score, "raw_score")
         threshold: float | Decimal = self.threshold
         if isinstance(threshold, np.floating):
-            rounded = float(threshold)
-            if np.isfinite(threshold) and threshold != rounded:
-                # A longdouble's shortest spelling can coincide with the
-                # rounded float's spelling while their values straddle a score.
-                numerator, denominator = threshold.as_integer_ratio()
-                # The denominator is a power of two. Build its exact decimal
-                # expansion without depending on the caller's Decimal context.
-                places = denominator.bit_length() - 1
-                coefficient = Decimal(numerator * 5**places).as_tuple()
-                threshold = Decimal((coefficient.sign, coefficient.digits, -places))
-            else:
-                threshold = rounded
+            threshold = _numpy_float_cutoff(threshold)
         elif isinstance(threshold, np.integer):
             threshold = int(threshold)
         elif isinstance(threshold, Fraction):
