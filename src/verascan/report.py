@@ -444,6 +444,23 @@ def _decimal_percent(rate: Decimal) -> Decimal:
     return Decimal((sign, digits, int(exponent) + 2))
 
 
+def _pad_scientific_exponent(text: str) -> str:
+    """Give a one-digit scientific exponent the two-digit width of binary64.
+
+    Decimal's general format drops the leading zero (``1e-8``). Padding is a
+    text edit, so capitals, precision, and exponent limits cannot change it
+    or signal a flag.
+    """
+    mantissa, separator, exponent = text.partition("e")
+    if not separator:
+        return text
+    sign = exponent[0] if exponent[:1] in "+-" else ""
+    digits = exponent[len(sign) :]
+    if sign and len(digits) == 1 and digits.isdigit():
+        exponent = f"{sign}0{digits}"
+    return mantissa + separator + exponent
+
+
 def _below_high_contamination_rate(rate: float | Decimal) -> bool:
     cutoff = (
         _HIGH_CONTAMINATION_DECIMAL_RATE if isinstance(rate, Decimal) else _HIGH_CONTAMINATION_RATE
@@ -486,20 +503,28 @@ def format_contamination_rate(rate: float | Decimal | Fraction) -> str:
     if isinstance(pct, Decimal):
         # Strip redundant decimal zeros without applying the ambient context's
         # exponent limits, which can round a strictly positive value to zero.
-        # Decimal's general format drops a leading exponent zero (`1e-8`).
-        # Binary64 general format always writes two digits (`1e-08`). Pad the
-        # exponent as text so capitals, precision, and exponent limits cannot
-        # change the width or leak flags.
         mantissa, separator, exponent = rendered.partition("e")
         if "." in mantissa:
             mantissa = mantissa.rstrip("0").rstrip(".")
-        if separator:
-            sign = exponent[0] if exponent[:1] in "+-" else ""
-            digits = exponent[len(sign) :]
-            if sign and len(digits) == 1 and digits.isdigit():
-                exponent = f"{sign}0{digits}"
-        rendered = mantissa + separator + exponent
+            rendered = mantissa + separator + exponent
+        rendered = _pad_scientific_exponent(rendered)
     return f"{rendered}%"
+
+
+def _rate_bar_width(rate: float | Decimal) -> str:
+    """Return the numeric CSS width for a contamination-rate bar.
+
+    Float bars keep the raw percent spelling. Decimal bars use the locked
+    ``format_contamination_rate`` spelling, so capitals and the unrounded
+    coefficient cannot change the width.
+    """
+    if isinstance(rate, Decimal):
+        label = format_contamination_rate(rate)
+        if label.endswith("%") and not label.startswith("<"):
+            return label[:-1]
+        percent = _decimal_percent(rate)
+        return str(min(percent, Decimal(100)))
+    return str(min(rate * 100, 100))
 
 
 def calculate_contamination_rate(flagged: int, eval_size: int) -> float | Decimal:
@@ -831,11 +856,7 @@ class ContaminationReport:
             criteria=self.matching_criteria,
             flagged_examples=len(self.contaminated_indices()),
             contamination_pct=self.formatted_contamination_rate,
-            contamination_pct_raw=(
-                _decimal_percent(report["contamination_rate"])
-                if isinstance(report["contamination_rate"], Decimal)
-                else report["contamination_rate"] * 100
-            ),
+            contamination_pct_width=_rate_bar_width(report["contamination_rate"]),
             timestamp=timestamp,
             version=__version__,
         )

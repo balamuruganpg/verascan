@@ -26,6 +26,7 @@ from verascan.loaders import is_local_source, validate_dataset_output, validate_
 from verascan.report import (
     ContaminationReport,
     _decimal_percent,
+    _pad_scientific_exponent,
     binary64_cutoff,
     format_contamination_rate,
 )
@@ -93,6 +94,22 @@ def _parse_fail_above(value: str) -> tuple[Decimal, str | None]:
     return limit, extreme_percent
 
 
+def _plain_gate_percent(percent: Decimal) -> Decimal:
+    """Fold a positive exponent when ``.6g`` would leave fixed-point notation.
+
+    Scaling by 100 adds 2 to the stored exponent. A short coefficient such as
+    ``5e1`` is the number 50, but Decimal prints scientific notation whenever
+    that stored exponent is positive. Fold the shift only while the percent is
+    still in the six-significant-digit fixed range (absolute value below
+    ``1e6``). Larger magnitudes already print in scientific notation, and
+    expanding them would change a locked coefficient such as ``-1e+310``.
+    """
+    sign, digits, exponent = percent.as_tuple()
+    if not isinstance(exponent, int) or exponent <= 0 or percent.adjusted() >= 6:
+        return percent
+    return Decimal((sign, digits + (0,) * exponent, 0))
+
+
 def _format_gate_percent(value: Decimal) -> str:
     """Format a gate threshold with the same rules as a contamination rate."""
     if 0 <= value <= 1:
@@ -105,7 +122,9 @@ def _format_gate_percent(value: Decimal) -> str:
             # exponent range. Shift the exponent in its scientific spelling.
             mantissa, _, exponent = f"{value:.6g}".partition("e")
             return f"{mantissa}e+{int(exponent) + 2}%"
-        return f"{_decimal_percent(value):.6g}%"
+        percent = _plain_gate_percent(_decimal_percent(value))
+        rendered = _pad_scientific_exponent(f"{percent:.6g}")
+    return f"{rendered}%"
 
 
 def _distinct_fail_percents(

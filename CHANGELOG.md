@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.27] - 2026-12-22
+
+### Fixed
+
+- Negative fail-gate percentages use the contamination-rate spelling, so
+  one-digit exponents keep a leading zero (`-1e-08%`) and short coefficients
+  stay in fixed point (`-50%`, `-1000%`).
+- Decimal progress bars use that same locked rate spelling for their width.
+
 ## [0.7.26] - 2026-12-22
 
 ### Fixed

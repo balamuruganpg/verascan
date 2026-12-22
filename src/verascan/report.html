@@ -556,7 +556,7 @@
     </div>
     <div class='progress-container'>
       <div class='progress-bar {% if status == "Clean" %}progress-bar-clean{% elif status == "Low" %}progress-bar-warn{% else %}progress-bar-danger{% endif %}'
-           style='width: {{ [contamination_pct_raw, 100]|min }}%;'></div>
+           style='width: {{ contamination_pct_width }}%;'></div>
     </div>
   </section>
 

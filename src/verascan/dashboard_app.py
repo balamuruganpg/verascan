@@ -17,7 +17,7 @@ from verascan._version import __version__
 from verascan.dashboard import demo_report, load_report, report_metrics
 from verascan.dashboard_style import dashboard_css, match_table_html, theme_palette
 from verascan.report import (
-    _decimal_percent,
+    _rate_bar_width,
     _word_diff_html,
     format_contamination_rate,
     format_match_score,
@@ -66,7 +66,9 @@ cutoff_scores = pd.Series(
 )
 flagged, rate, status = report_metrics(data)
 rate_label = format_contamination_rate(rate)
-rate_percent = _decimal_percent(rate) if isinstance(rate, Decimal) else rate * 100
+# Float bars keep min(100, percent), which returns the int cap when equal.
+# Decimal bars use the locked rate spelling instead of str() of the raw percent.
+rate_width = _rate_bar_width(rate) if isinstance(rate, Decimal) else min(100, rate * 100)
 tone = status.lower()
 methods = list(dict.fromkeys(data.get("methods_used", []) + frame["method"].tolist()))
 criteria = matching_criteria(methods, data["threshold"]) if "threshold" in data else []
@@ -113,7 +115,7 @@ st.html(f"""
 {"".join(f"<span>{html.escape(label)}: {html.escape(value)}</span>" for label, value in criteria)}</div></div>
 <div class="vs-rate{" vs-rate-precise" if len(rate_label) > 7 else ""}"><div class="vs-eyebrow">CONTAMINATION RATE</div><strong>{rate_label}</strong>
 <span>{flagged:,} / {data["eval_size"]:,} evaluation examples</span>
-<div class="vs-rate-track" aria-hidden="true"><i style="width:{min(100, rate_percent)}%"></i></div></div></section>
+<div class="vs-rate-track" aria-hidden="true"><i style="width:{rate_width}%"></i></div></div></section>
 """)
 
 with st.container(horizontal=True, key="metrics"):

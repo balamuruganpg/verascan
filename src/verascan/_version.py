@@ -1,3 +1,3 @@
 """Verascan version — single source of truth."""
 
-__version__ = "0.7.26"
+__version__ = "0.7.27"
