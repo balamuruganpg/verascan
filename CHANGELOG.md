@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.28] - 2026-12-22
+
+### Fixed
+
+- Negative fail-gate percentages drop redundant coefficient zeros, so a
+  literal equal to a locked threshold prints that spelling (`-1.0e-10` is
+  `-1e-08%`, `-0.500` is `-50%`).
+- Underflowing gate percentages keep the six-digit half-even coefficient
+  when rounding produces trailing zeros (`9.999995` stays `1.00000`).
+- A colliding fail-gate limit uses a two-digit exponent (`9.999995e-09%`).
+
 ## [0.7.27] - 2026-12-22
 
 ### Fixed

@@ -78,10 +78,17 @@ def _parse_decimal_option(value: str) -> tuple[Decimal, str | None]:
                     # Below Decimal's own exponent range, only the sign and the
                     # distinction from zero affect a binary64 cutoff or row gate.
                     # Keep the original magnitude for a failing gate's diagnostic.
-                    mantissa, _, shift = f"{coefficient:.5e}".partition("e")
+                    normalized = _strip_trailing_coefficient_zeros(coefficient)
+                    mantissa, _, shift = f"{normalized:.5e}".partition("e")
+                    # ``.5e`` always writes six digits. Padding on a shorter
+                    # coefficient is not significant. A longer coefficient has
+                    # already been rounded, and those zeros are the locked
+                    # ``1.00000`` spelling (``9.999995`` half-even).
+                    if len(normalized.as_tuple().digits) <= 6:
+                        mantissa = mantissa.rstrip("0").rstrip(".")
                     context.prec = len(exponent_text) + len(shift) + 2
                     exponent = Decimal(exponent_text) + Decimal(shift) + 2
-                    percent = f"{mantissa.rstrip('0').rstrip('.')}e{exponent:f}%"
+                    percent = f"{mantissa}e{exponent:f}%"
                     bounded = Decimal((int(coefficient.is_signed()), (1,), MIN_ETINY))
                     return bounded, percent
     return Decimal("NaN"), None
@@ -92,6 +99,28 @@ def _parse_fail_above(value: str) -> tuple[Decimal, str | None]:
     if not limit.is_finite():
         raise ValueError("--fail-above must be a finite number.")
     return limit, extreme_percent
+
+
+def _strip_trailing_coefficient_zeros(value: Decimal) -> Decimal:
+    """Drop coefficient zeros that do not change the value.
+
+    ``.6g`` keeps those zeros whenever the coefficient has at most six
+    digits, so ``Decimal('-1.0e-10')`` and ``Decimal('-1e-10')`` would
+    print different percentages. Zeros created later by rounding to six
+    digits (the locked ``1.00000``) are not in this coefficient. Tuple
+    construction ignores precision, exponent limits, and traps.
+    """
+    if not value.is_finite() or value.is_zero():
+        return value
+    sign, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int) or len(digits) <= 1:
+        return value
+    count = len(digits)
+    while count > 1 and digits[count - 1] == 0:
+        count -= 1
+    if count == len(digits):
+        return value
+    return Decimal((sign, digits[:count], exponent + len(digits) - count))
 
 
 def _plain_gate_percent(percent: Decimal) -> Decimal:
@@ -120,9 +149,12 @@ def _format_gate_percent(value: Decimal) -> str:
         if value.adjusted() > MAX_EMAX - 2:
             # The limit is finite but its percentage may exceed Decimal's own
             # exponent range. Shift the exponent in its scientific spelling.
-            mantissa, _, exponent = f"{value:.6g}".partition("e")
+            normalized = _strip_trailing_coefficient_zeros(value)
+            mantissa, _, exponent = f"{normalized:.6g}".partition("e")
             return f"{mantissa}e+{int(exponent) + 2}%"
-        percent = _plain_gate_percent(_decimal_percent(value))
+        percent = _plain_gate_percent(
+            _strip_trailing_coefficient_zeros(_decimal_percent(value))
+        )
         rendered = _pad_scientific_exponent(f"{percent:.6g}")
     return f"{rendered}%"
 
@@ -163,8 +195,18 @@ def _distinct_fail_percents(
             rate_percent = context.divide(
                 Decimal(exact_rate.numerator * 100), Decimal(exact_rate.denominator)
             )
-        rate_text = f"{rate_percent:g}%"
-    return rate_text, f"{limit_percent:g}%"
+        rate_text = _format_unrounded_percent(rate_percent)
+    return rate_text, _format_unrounded_percent(limit_percent)
+
+
+def _format_unrounded_percent(percent: Decimal) -> str:
+    """Print every coefficient digit, with a two-digit scientific exponent.
+
+    The collision fallback must not apply six-digit gate rounding again.
+    General format still drops the leading zero on a one-digit exponent
+    (``e-9``). Padding restores the locked ``e-09`` width and cannot signal.
+    """
+    return f"{_pad_scientific_exponent(f'{percent:g}')}%"
 
 
 def _fail_gate(
