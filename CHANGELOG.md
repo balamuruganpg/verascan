@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.26] - 2026-12-22
+
+### Fixed
+
+- Tiny contamination-rate labels use a two-digit exponent, so one match in
+  10^10 rows displays as `1e-08%` on the report and dashboard.
+
 ## [0.7.25] - 2026-12-22
 
 ### Fixed

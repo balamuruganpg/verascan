@@ -486,9 +486,18 @@ def format_contamination_rate(rate: float | Decimal | Fraction) -> str:
     if isinstance(pct, Decimal):
         # Strip redundant decimal zeros without applying the ambient context's
         # exponent limits, which can round a strictly positive value to zero.
+        # Decimal's general format drops a leading exponent zero (`1e-8`).
+        # Binary64 general format always writes two digits (`1e-08`). Pad the
+        # exponent as text so capitals, precision, and exponent limits cannot
+        # change the width or leak flags.
         mantissa, separator, exponent = rendered.partition("e")
         if "." in mantissa:
             mantissa = mantissa.rstrip("0").rstrip(".")
+        if separator:
+            sign = exponent[0] if exponent[:1] in "+-" else ""
+            digits = exponent[len(sign) :]
+            if sign and len(digits) == 1 and digits.isdigit():
+                exponent = f"{sign}0{digits}"
         rendered = mantissa + separator + exponent
     return f"{rendered}%"
 
