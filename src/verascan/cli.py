@@ -97,12 +97,15 @@ def _format_gate_percent(value: Decimal) -> str:
     """Format a gate threshold with the same rules as a contamination rate."""
     if 0 <= value <= 1:
         return format_contamination_rate(value)
-    if value.adjusted() > MAX_EMAX - 2:
-        # The limit is finite but its percentage may exceed Decimal's own
-        # exponent range. Shift the exponent in its scientific spelling.
-        mantissa, _, exponent = f"{value:.6g}".partition("e")
-        return f"{mantissa}e+{int(exponent) + 2}%"
-    return f"{_decimal_percent(value):.6g}%"
+    # Six significant digits stay half-even when the caller set another mode.
+    with localcontext() as context:
+        context.rounding = ROUND_HALF_EVEN
+        if value.adjusted() > MAX_EMAX - 2:
+            # The limit is finite but its percentage may exceed Decimal's own
+            # exponent range. Shift the exponent in its scientific spelling.
+            mantissa, _, exponent = f"{value:.6g}".partition("e")
+            return f"{mantissa}e+{int(exponent) + 2}%"
+        return f"{_decimal_percent(value):.6g}%"
 
 
 def _distinct_fail_percents(

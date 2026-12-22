@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.25] - 2026-12-22
+
+### Fixed
+
+- Fail-gate percentages outside the unit interval round half-even, including
+  when the caller has set another Decimal rounding mode.
+
 ## [0.7.24] - 2026-12-22
 
 ### Fixed
