@@ -460,11 +460,28 @@ def _parse_eval_size(value: str) -> Decimal | int:
     raise ValueError(message)
 
 
+def _float_from_shortest_spelling(ratio: Decimal) -> float | None:
+    """Return binary64 when *ratio* equals that value's shortest decimal spelling."""
+    # float(Decimal) must not follow the caller's precision or traps.
+    with localcontext(Context(traps=[])):
+        try:
+            binary = float(ratio)
+        except (OverflowError, ValueError):
+            return None
+    if not 0.0 <= binary <= 1.0 or Decimal(str(binary)) != ratio:
+        return None
+    return binary
+
+
 def _round_eval_ratio(ratio: Decimal, rows: int) -> int:
     # Tiny exponents cannot yield half a row. Skip constructing their denominators.
     if ratio.is_zero() or ratio.adjusted() < -len(str(rows)) - 1:
         return 0
-    return round(rows * Fraction(ratio))
+    # Match split(eval_size=float). The decimal value of a float's shortest
+    # spelling can land on a half-row tie that the exact binary product does not.
+    binary = _float_from_shortest_spelling(ratio)
+    product = Fraction(binary) if binary is not None else Fraction(ratio)
+    return round(rows * product)
 
 
 @app.command()

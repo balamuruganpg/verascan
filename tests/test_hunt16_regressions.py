@@ -247,7 +247,9 @@ def _cli_eval_count(tmp_path, size, count):
 
 @pytest.mark.parametrize(
     ("count", "ratio", "expected"),
-    [(45, "0.7", 32), (2, "0.25000000000000001", 1), (2, "0.25", 0), (10, "0.25", 2)],
+    # "0.7" is the shortest spelling of a binary64 value, so 45 rows follow
+    # round(45 * Fraction(0.7)) rather than the decimal half-tie at 32.
+    [(45, "0.7", 31), (2, "0.25000000000000001", 1), (2, "0.25", 0), (10, "0.25", 2)],
 )
 def test_split_cli_rounds_exact_decimals_to_even(tmp_path, count, ratio, expected):
     with localcontext() as context:

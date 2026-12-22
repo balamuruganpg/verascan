@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.24] - 2026-12-22
+
+### Fixed
+
+- CLI evaluation ratios that use a float's shortest spelling round the same
+  exact binary product as `split(eval_size=...)`, including halfway row counts.
+
 ## [0.7.23] - 2026-12-21
 
 ### Fixed
