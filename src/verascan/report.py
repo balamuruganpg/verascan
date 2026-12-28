@@ -30,6 +30,7 @@ import pandas as pd
 from jinja2 import Template
 from markupsafe import Markup
 
+from verascan._decimal_text import decimal_text, number_text
 from verascan._version import __version__
 from verascan.loaders import _JSON_FLOAT_UNDERFLOW, LoadedEval, write_dataset_rows
 from verascan.normalize import aligned_word_spans, comparison_token, format_compatible
@@ -353,7 +354,9 @@ def _validate_report_match_score(value: Any, field: str) -> None:
     ):
         raise ValueError(f"Invalid report match {field}: expected a number between {lower} and 1.")
     if isinstance(value, Decimal) and value and float(value) == 0:
-        raise ValueError(f"Invalid report match {field}: {value} {_JSON_FLOAT_UNDERFLOW}.")
+        raise ValueError(
+            f"Invalid report match {field}: {decimal_text(value)} {_JSON_FLOAT_UNDERFLOW}."
+        )
 
 
 def binary64_cutoff(threshold: float | Decimal | Fraction) -> float:
@@ -400,7 +403,7 @@ def format_match_score(
     cutoff_score = score if raw_score is None else raw_score
     rendered = f"{cutoff_score:.4f}"
     if isinstance(cutoff_score, Decimal):
-        return rendered if Decimal(rendered) == cutoff_score else str(cutoff_score)
+        return rendered if Decimal(rendered) == cutoff_score else decimal_text(cutoff_score)
     return rendered if float(rendered) == cutoff_score else repr(cutoff_score)
 
 
@@ -523,7 +526,7 @@ def _rate_bar_width(rate: float | Decimal) -> str:
         if label.endswith("%") and not label.startswith("<"):
             return label[:-1]
         percent = _decimal_percent(rate)
-        return str(min(percent, Decimal(100)))
+        return decimal_text(min(percent, Decimal(100)))
     return str(min(rate * 100, 100))
 
 
@@ -579,16 +582,16 @@ def matching_criteria(methods: Sequence[str], threshold: float) -> list[tuple[st
     scored_methods = threshold_methods(methods)
     if scored_methods:
         try:
-            label = (
-                str(_numpy_float_cutoff(threshold))
-                if isinstance(threshold, np.floating)
-                else str(threshold)
+            # number_text keeps a Decimal's ``1E-300`` independent of the
+            # caller's ``capitals`` setting.
+            label = number_text(
+                _numpy_float_cutoff(threshold) if isinstance(threshold, np.floating) else threshold
             )
         except ValueError:
             if not isinstance(threshold, Fraction):
                 raise
             # Large rational components may exceed Python's integer string limit.
-            label = str(_fraction_decimal(threshold))
+            label = decimal_text(_fraction_decimal(threshold))
         criteria.append(("Threshold", f"{label} ({', '.join(scored_methods)})"))
     if "ngram" in methods:
         criteria.append(("N-gram", "any retained overlap"))
@@ -600,7 +603,7 @@ def _encode_report_json(value: Any, encoder: json.JSONEncoder) -> str:
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError("Out of range Decimal values are not JSON compliant")
-        encoded = str(value)
+        encoded = decimal_text(value)
         # Preserve signed zero even in readers that decode JSON integers as int.
         return "-0e0" if encoded == "-0" else encoded
     if isinstance(value, dict) and value:
@@ -833,6 +836,8 @@ class ContaminationReport:
             enriched.append(
                 {
                     **asdict(m),
+                    # The data-score attribute must not follow the caller's capitals.
+                    "score": number_text(m.score),
                     "eval_text": _visible_html_text(m.eval_text),
                     "train_text": _visible_html_text(m.train_text),
                     "benchmark": _visible_html_text(benchmark)

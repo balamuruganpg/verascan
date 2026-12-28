@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.29] - 2026-12-28
+
+### Fixed
+
+- Decimal thresholds and scores keep the default `1E-300` exponent spelling
+  when the caller sets `capitals=0`. This covers the summary, the split and
+  audit summaries, the HTML badge and `data-score` attribute, the PDF, the
+  JSON number, error messages, and the dashboard criteria and scope panel.
+- `--fail-above` accepts finite literals above Decimal's exponent range
+  (`1e1000000000000000000`) instead of reporting them as non-finite. A
+  positive one never fails. A negative one always fails and prints its
+  magnitude (`-1e+1000000000000000002%`).
+
 ## [0.7.28] - 2026-12-22
 
 ### Fixed

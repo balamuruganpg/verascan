@@ -74,10 +74,13 @@ def _parse_decimal_option(value: str) -> tuple[Decimal, str | None]:
                 coefficient = Decimal(coefficient_text)
                 if coefficient.is_zero():
                     return coefficient, None
-                if exponent_text and Decimal(exponent_text) < 0:
-                    # Below Decimal's own exponent range, only the sign and the
-                    # distinction from zero affect a binary64 cutoff or row gate.
-                    # Keep the original magnitude for a failing gate's diagnostic.
+                scale = Decimal(exponent_text) if exponent_text else Decimal(0)
+                if scale:
+                    # Outside Decimal's own exponent range, only the sign and the
+                    # side of the range affect a binary64 cutoff or row gate:
+                    # below it, the distinction from zero; above it, a magnitude
+                    # past every rate. Keep the original magnitude for a failing
+                    # gate's diagnostic.
                     normalized = _strip_trailing_coefficient_zeros(coefficient)
                     mantissa, _, shift = f"{normalized:.5e}".partition("e")
                     # ``.5e`` always writes six digits. Padding on a shorter
@@ -87,9 +90,11 @@ def _parse_decimal_option(value: str) -> tuple[Decimal, str | None]:
                     if len(normalized.as_tuple().digits) <= 6:
                         mantissa = mantissa.rstrip("0").rstrip(".")
                     context.prec = len(exponent_text) + len(shift) + 2
-                    exponent = Decimal(exponent_text) + Decimal(shift) + 2
-                    percent = f"{mantissa}e{exponent:f}%"
-                    bounded = Decimal((int(coefficient.is_signed()), (1,), MIN_ETINY))
+                    exponent = scale + Decimal(shift) + 2
+                    # ``+`` matches the in-range spelling (``-1e+1000000000000000001%``).
+                    percent = f"{mantissa}e{exponent:+f}%"
+                    sign = int(coefficient.is_signed())
+                    bounded = Decimal((sign, (1,), MIN_ETINY if scale < 0 else MAX_EMAX))
                     return bounded, percent
     return Decimal("NaN"), None
 

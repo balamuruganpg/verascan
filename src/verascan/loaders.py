@@ -31,6 +31,7 @@ from typing import Any, NamedTuple, cast
 import numpy as np
 import pandas as pd
 
+from verascan._decimal_text import decimal_text
 from verascan.normalize import require_unicode_text
 
 # Type alias for anything the public API accepts as a dataset.
@@ -733,7 +734,7 @@ def _json_tabular_default(value: Any) -> Any:
 
 def _json_decimal(value: Decimal) -> float:
     """Convert a finite Decimal without turning a nonzero value into zero."""
-    message = f"{value} is not a finite JSON number."
+    message = f"{decimal_text(value)} is not a finite JSON number."
     if not value.is_finite():
         raise ValueError(message)
     try:
@@ -743,7 +744,7 @@ def _json_decimal(value: Decimal) -> float:
     if not math.isfinite(as_float):
         raise ValueError(message)
     if as_float == 0 and not value.is_zero():
-        raise ValueError(f"{value} underflows the supported JSON float range.")
+        raise ValueError(f"{decimal_text(value)} underflows the supported JSON float range.")
     return as_float
 
 

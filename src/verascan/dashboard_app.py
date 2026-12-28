@@ -13,6 +13,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from verascan._decimal_text import number_text
 from verascan._version import __version__
 from verascan.dashboard import demo_report, load_report, report_metrics
 from verascan.dashboard_style import dashboard_css, match_table_html, theme_palette
@@ -141,7 +142,7 @@ Your results are ready to review and share.</p>
         st.html(f"""<section class="vs-scope"><span class="vs-eyebrow">AUDIT SCOPE</span>
 <h3>What was checked</h3><dl><dt>Detection methods</dt><dd>{html.escape(", ".join(methods) or "None recorded")}</dd>
 <dt>Benchmarks</dt><dd>{html.escape(", ".join(benchmarks) or "Custom evaluation set")}</dd>
-<dt>Similarity threshold</dt><dd>{html.escape(str(data.get("threshold", "Not recorded")))}</dd>
+<dt>Similarity threshold</dt><dd>{html.escape(number_text(data.get("threshold", "Not recorded")))}</dd>
 <dt>Report</dt><dd>{html.escape(source)}</dd></dl></section>""")
 else:
     st.html(
