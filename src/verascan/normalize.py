@@ -69,7 +69,31 @@ _CONFUSABLES = str.maketrans(
         "\u1d0f": "o",  # ᴏ
     }
 )
-_BEFORE_CASE = str.maketrans({"Ν": "N", "‘": "'", "’": "'", "‐": "-", "‑": "-", "–": "-"})
+# Typographic and script-specific punctuation that NFKC leaves unchanged,
+# grouped by the ASCII mark it stands in for. NFKC already folds the
+# fullwidth and small forms, and the CJK angle brackets U+2329/U+232A.
+_PUNCTUATION_FOLDS = {
+    "'": "‘’‚‛′‵‹›ʹʻʼʽ❛❜",
+    '"': "“”„‟«»ʺ〝〞〟❝❞⹂",
+    "-": "‐‑‒–—―֊־⸗",
+    ",": "،՝、⹁",
+    ";": "؛⁏",
+    ".": "。۔।",
+    "/": "⁄∕⧸",
+    "%": "٪",
+    "(": "❨❪⟮⸨⦅",
+    ")": "❩❫⟯⸩⦆",
+    "[": "【〔〖〘〚⟦⁅",
+    "]": "】〕〗〙〛⟧⁆",
+    "{": "❴",
+    "}": "❵",
+    "<": "〈《⟨❬❮❰",
+    ">": "〉》⟩❭❯❱",
+}
+_BEFORE_CASE = str.maketrans(
+    {"Ν": "N"}
+    | {variant: mark for mark, variants in _PUNCTUATION_FOLDS.items() for variant in variants}
+)
 _IDENTIFIER_SEPARATOR = re.compile(r"(?<=[^\W_])_(?=[^\W_])")
 _SOFT_IDENTIFIER_SEPARATOR = re.compile(r"(?<=[^\W_])(\u200b*)_(?=\u200b*[^\W_])")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")

@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.30] - 2026-12-30
+
+### Fixed
+
+- Exact, fuzzy and n-gram matching fold typographic and script-specific
+  punctuation that NFKC leaves unchanged. Before this, a copied row that
+  only swapped its ASCII punctuation scanned Clean on the default scan. The
+  folded marks are:
+  - curly, low-9 and CJK double quotes, guillemets and quote ornaments
+    (`“ ” „ « » 〝 〞`) as `"`;
+  - single guillemets, low-9 quotes, primes and modifier-letter apostrophes
+    (`‹ › ‚ ′ ʼ ʻ`) as `'`;
+  - figure, em and horizontal-bar dashes, the Hebrew maqaf and the Armenian
+    hyphen (`‒ — ― ־ ֊`) as `-`;
+  - Arabic, Armenian and ideographic commas (`، ՝ 、`) as `,`;
+  - Arabic semicolons (`؛`) as `;`;
+  - ideographic and Arabic full stops and the Devanagari danda (`。 ۔ ।`)
+    as `.`;
+  - fraction and division slashes (`⁄ ∕`) as `/`;
+  - the Arabic percent sign (`٪`) as `%`;
+  - lenticular, tortoise-shell and white square brackets (`【】 〔〕 ⟦⟧`) as
+    `[` `]`;
+  - ornate and flattened parentheses (`❨❩ ⟮⟯`) as `(` `)`;
+  - ornate curly brackets (`❴❵`) as `{` `}`;
+  - CJK and mathematical angle brackets (`〈〉 《》 ⟨⟩`) as `<` `>`.
+- Source text is unchanged. Reports, match records and cleaned exports keep
+  the original characters.
+
 ## [0.7.29] - 2026-12-28
 
 ### Fixed
