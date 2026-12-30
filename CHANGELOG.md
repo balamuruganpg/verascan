@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.31] - 2026-12-30
+
+### Fixed
+
+- DataFrame and Hugging Face text cells that hold `bytes`, `bytearray`,
+  `memoryview` or `numpy.bytes_` are scored as their UTF-8 text. Before
+  this, the scan saw the Python repr (`b'18'`), so a decoded copy scanned
+  Clean and reports showed `b'...'`. Invalid UTF-8 in the text column is
+  now a `ValueError` that names the row. Non-text columns keep their
+  existing export behaviour.
+- Exact, fuzzy and n-gram matching fold more variants that NFKC leaves
+  unchanged. Before this, a copied row that used one of them scanned Clean
+  on the default scan, n-gram missed it too, and `split` could ship both
+  spellings across the cut with a 0.0% residual. The new folds are:
+  - decimal digits in every script, including Arabic-Indic (`١٨`), Eastern
+    Arabic (`۱۸`) and Devanagari (`१८`), as ASCII digits;
+  - Latin small capitals (`ᴀ ʙ ᴄ ᴅ ᴇ ꜰ ɢ ʜ ᴊ ᴋ ʟ ᴍ ɴ ᴘ ꞯ ʀ ꜱ ᴛ ᴜ ᴠ ᴡ ʏ ᴢ`);
+  - Coptic letters that UTS #39 lists as Latin lookalikes
+    (`ⲃ ⲅ ⲉ ⲍ ⲏ ⲓ ⲕ ⲙ ⲛ ⲟ ⲣ ⲥ ⲧ ⲩ ⲭ` and their capitals);
+  - Lisu letters drawn with Latin capital shapes (`ꓮ ꓐ ꓚ ꓓ ꓰ ꓝ …`);
+  - negative circled and negative squared Latin letters (`🅐 🅰`);
+  - Arabic tatweel and harakat (U+0640, U+064B–U+0652, U+0670), which are
+    dropped;
+  - combining overlays, underlines and enclosures (U+0332–U+0337,
+    U+20D2–U+20D3, U+20D8–U+20DA, U+20DD–U+20E0, U+20E2–U+20E6, U+20EA,
+    U+20EB), which are dropped. U+0338 is kept because it composes into
+    `≠` and similar signs. Latin accents and Arabic hamza still change a
+    word.
+- Source text is unchanged. Reports, match records and cleaned exports keep
+  the original characters.
+
 ## [0.7.30] - 2026-12-30
 
 ### Fixed

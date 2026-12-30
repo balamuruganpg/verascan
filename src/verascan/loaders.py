@@ -186,7 +186,14 @@ def _text_value(value: Any, column: str, location: str) -> str:
         raise ValueError(f"Missing text for '{column}' {location}.")
     if isinstance(value, memoryview):
         value = value.tobytes()
-    text = str(value)
+    if isinstance(value, (bytes, bytearray)):
+        # Score the decoded text, as JSON export writes it, not the bytes repr.
+        try:
+            text = value.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"Text for '{column}' {location} is not valid UTF-8.") from exc
+    else:
+        text = str(value)
     require_unicode_text(text, f" {location}")
     return text
 

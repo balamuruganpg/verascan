@@ -67,8 +67,102 @@ _CONFUSABLES = str.maketrans(
         "\u0261": "g",  # ɡ
         "\u026a": "i",  # ɪ
         "\u1d0f": "o",  # ᴏ
+        # Latin small capitals, which have no case pair
+        "\u1d00": "a",  # ᴀ
+        "\u0299": "b",  # ʙ
+        "\u1d04": "c",  # ᴄ
+        "\u1d05": "d",  # ᴅ
+        "\u1d07": "e",  # ᴇ
+        "\ua730": "f",  # ꜰ
+        "\u0262": "g",  # ɢ
+        "\u029c": "h",  # ʜ
+        "\u1d0a": "j",  # ᴊ
+        "\u1d0b": "k",  # ᴋ
+        "\u029f": "l",  # ʟ
+        "\u1d0d": "m",  # ᴍ
+        "\u0274": "n",  # ɴ
+        "\u1d18": "p",  # ᴘ
+        "\ua7af": "q",  # ꞯ
+        "\u0280": "r",  # ʀ
+        "\ua731": "s",  # ꜱ
+        "\u1d1b": "t",  # ᴛ
+        "\u1d1c": "u",  # ᴜ
+        "\u1d20": "v",  # ᴠ
+        "\u1d21": "w",  # ᴡ
+        "\u028f": "y",  # ʏ
+        "\u1d22": "z",  # ᴢ
+        # Coptic small letters, reached from the capitals by lowercasing. Each
+        # maps to the Latin letter UTS #39 gives for the capital or small form.
+        "\u2c83": "b",  # ⲃ
+        "\u2c85": "r",  # ⲅ
+        "\u2c89": "e",  # ⲉ, the same UTS #39 class as Cyrillic є
+        "\u2c8d": "z",  # ⲍ
+        "\u2c8f": "h",  # ⲏ
+        "\u2c93": "i",  # ⲓ
+        "\u2c95": "k",  # ⲕ
+        "\u2c99": "m",  # ⲙ
+        "\u2c9b": "n",  # ⲛ
+        "\u2c9f": "o",  # ⲟ
+        "\u2ca3": "p",  # ⲣ
+        "\u2ca5": "c",  # ⲥ
+        "\u2ca7": "t",  # ⲧ
+        "\u2ca9": "y",  # ⲩ
+        "\u2cad": "x",  # ⲭ
+        # Lisu, drawn with Latin capital shapes and without case
+        "\ua4d0": "b",  # ꓐ
+        "\ua4d1": "p",  # ꓑ
+        "\ua4d2": "d",  # ꓒ
+        "\ua4d3": "d",  # ꓓ
+        "\ua4d4": "t",  # ꓔ
+        "\ua4d6": "g",  # ꓖ
+        "\ua4d7": "k",  # ꓗ
+        "\ua4d9": "j",  # ꓙ
+        "\ua4da": "c",  # ꓚ
+        "\ua4dc": "z",  # ꓜ
+        "\ua4dd": "f",  # ꓝ
+        "\ua4df": "m",  # ꓟ
+        "\ua4e0": "n",  # ꓠ
+        "\ua4e1": "l",  # ꓡ
+        "\ua4e2": "s",  # ꓢ
+        "\ua4e3": "r",  # ꓣ
+        "\ua4e6": "v",  # ꓦ
+        "\ua4e7": "h",  # ꓧ
+        "\ua4ea": "w",  # ꓪ
+        "\ua4eb": "x",  # ꓫ
+        "\ua4ec": "y",  # ꓬ
+        "\ua4ee": "a",  # ꓮ
+        "\ua4f0": "e",  # ꓰ
+        "\ua4f2": "i",  # ꓲ
+        "\ua4f3": "o",  # ꓳ
+        "\ua4f4": "u",  # ꓴ
     }
+    # Negative circled and negative squared Latin capitals have no NFKC form.
+    | {chr(0x1F150 + i): letter for i, letter in enumerate(string.ascii_lowercase)}
+    | {chr(0x1F170 + i): letter for i, letter in enumerate(string.ascii_lowercase)}
 )
+# Marks that decorate a letter without changing it: Arabic tatweel and
+# harakat, and combining overlays, underlines and enclosures. They are
+# dropped after NFKC so presentation forms lose them too. U+0338 stays
+# because it composes canonically into ≠, ∉ and similar signs.
+_DECORATION_MARKS = dict.fromkeys(
+    [
+        0x0640,
+        *range(0x064B, 0x0653),
+        0x0670,
+        0x0332,
+        0x0333,
+        *range(0x0334, 0x0338),
+        0x20D2,
+        0x20D3,
+        *range(0x20D8, 0x20DB),
+        *range(0x20DD, 0x20E1),
+        *range(0x20E2, 0x20E7),
+        0x20EA,
+        0x20EB,
+    ]
+)
+# Decimal digits that NFKC leaves in place (Arabic-Indic, Devanagari, ...).
+_NON_ASCII_DIGIT = re.compile(r"[^\D0-9]")
 # Typographic and script-specific punctuation that NFKC leaves unchanged,
 # grouped by the ASCII mark it stands in for. NFKC already folds the
 # fullwidth and small forms, and the CJK angle brackets U+2329/U+232A.
@@ -171,6 +265,7 @@ def _fold(text: str) -> str:
     can still be deleted or read as a space. A line or paragraph separator
     stays a real break. Normalize composed and decomposed Turkish capital I
     before case conversion and preserve the shape of Greek capital nu.
+    Decoration marks are dropped and every decimal digit reads as ASCII.
     """
     chars: list[str] = []
     for char in text:
@@ -184,6 +279,10 @@ def _fold(text: str) -> str:
         else:
             chars.append(char)
     folded = unicodedata.normalize("NFKC", "".join(chars))
+    if not folded.isascii():
+        folded = _NON_ASCII_DIGIT.sub(
+            lambda digit: str(unicodedata.decimal(digit[0])), folded.translate(_DECORATION_MARKS)
+        )
     folded = _fold_dotted_i(folded)
     # Map the base letter even when a canonical accent has composed with it.
     decomposed = unicodedata.normalize("NFD", folded.translate(_BEFORE_CASE).lower())
