@@ -56,7 +56,7 @@ def check(
     Parameters
     ----------
     train, eval:
-        Training / evaluation data. Accepts a file path (CSV / JSONL),
+        Training / evaluation data. Accepts a file path (CSV / JSONL / JSON),
         a :class:`pandas.DataFrame`, a ``list[str]``, or a HuggingFace Dataset / dataset name.
     methods:
         Detection methods to run. Defaults to ``["exact", "fuzzy"]``.

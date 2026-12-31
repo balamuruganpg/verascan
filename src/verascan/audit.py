@@ -210,12 +210,16 @@ def audit(
                 eff_train_split = split
         elif benchmark_split == "test":
             eff_bm_split = split
-    if eff_train_split is not None and (
+    train_is_local = (
         not isinstance(train, str) or _is_file_path_syntax(train) or Path(train).is_file()
-    ):
+    )
+    if eff_train_split is not None and train_is_local:
         raise ValueError("An audit train split requires a Hugging Face dataset name.")
 
     eff_train_config = train_config if train_config is not None else config
+    if eff_train_config is not None and train_is_local:
+        # A local file never reaches load_dataset, so the config would be ignored.
+        raise ValueError("An audit train config requires a Hugging Face dataset name.")
 
     all_records: list[dict[str, Any]] = []
     for bm_name in normalized_bms:

@@ -167,23 +167,34 @@ _NON_ASCII_DIGIT = re.compile(r"[^\D0-9]")
 # grouped by the ASCII mark it stands in for. NFKC already folds the
 # fullwidth and small forms, and the CJK angle brackets U+2329/U+232A.
 _PUNCTUATION_FOLDS = {
-    "'": "‘’‚‛′‵‹›ʹʻʼʽ❛❜",
-    '"': "“”„‟«»ʺ〝〞〟❝❞⹂",
-    "-": "‐‑‒–—―֊־⸗",
-    ",": "،՝、⹁",
+    "'": "‘’‚‛′‵‹›ʹʻʼʽ❛❜❟׳՚",
+    '"': "“”„‟«»ʺ〝〞〟❝❞❠⹂״",
+    "-": "‐‑‒–—―֊־⸗−⁃˗",
+    "+": "˖",
+    ":": "։∶꞉˸׃",
+    "*": "∗⁎٭",
+    "^": "ˆ˄‸⁁",
+    "?": "؟⸮",
+    "~": "∼∽〜⁓",
+    "\\": "∖⧵⧹⟍",
+    ",": "،՝、⹁٬",
     ";": "؛⁏",
-    ".": "。۔।",
-    "/": "⁄∕⧸",
+    ".": "。۔।٫",
+    "/": "⁄∕⧸⟋",
     "%": "٪",
+    "|": "∣│",
     "(": "❨❪⟮⸨⦅",
     ")": "❩❫⟯⸩⦆",
-    "[": "【〔〖〘〚⟦⁅",
-    "]": "】〕〗〙〛⟧⁆",
-    "{": "❴",
-    "}": "❵",
-    "<": "〈《⟨❬❮❰",
-    ">": "〉》⟩❭❯❱",
+    "[": "【〔〖〘〚⟦⁅❲⟬⦗",
+    "]": "】〕〗〙〛⟧⁆❳⟭⦘",
+    "{": "❴⦃",
+    "}": "❵⦄",
+    "<": "〈《⟨⟪❬❮❰˂",
+    ">": "〉》⟩⟫❭❯❱˃",
 }
+# Spacing accents used as ASCII marks. NFKC would turn each into a space
+# and a combining mark, which splits the word, so they are mapped first.
+_BEFORE_NFKC = {"\u00b4": "'", "\u02dc": "~"}
 _BEFORE_CASE = str.maketrans(
     {"Ν": "N"}
     | {variant: mark for mark, variants in _PUNCTUATION_FOLDS.items() for variant in variants}
@@ -266,10 +277,13 @@ def _fold(text: str) -> str:
     stays a real break. Normalize composed and decomposed Turkish capital I
     before case conversion and preserve the shape of Greek capital nu.
     Decoration marks are dropped and every decimal digit reads as ASCII.
+    A spacing acute or small tilde reads as its ASCII mark before NFKC.
     """
     chars: list[str] = []
     for char in text:
-        if char in "\u03f2\u03f9":
+        if char in _BEFORE_NFKC:
+            chars.append(_BEFORE_NFKC[char])
+        elif char in "\u03f2\u03f9":
             # NFKC would turn the lunate form into an ordinary sigma.
             chars.append("c")
         elif unicodedata.category(char) in {"Zl", "Zp"}:

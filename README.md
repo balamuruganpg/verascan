@@ -294,7 +294,7 @@ rejects an empty argument or a path with a different suffix before scanning.
 
 | Method | Detects | Optional dependency |
 | --- | --- | --- |
-| `exact` | Normalized verbatim duplicates. Invisible marks, unusual spaces, typographic and script-specific punctuation (curly quotes, guillemets, dashes, Arabic and CJK commas and full stops, ornate brackets), mapped lookalike letters (including Latin small capitals, Coptic, Lisu and negative circled letters), decoration marks (Arabic tatweel and harakat, combining overlays, underlines and enclosures), and decimal digits in any script fold, including when the same mark appears between words and inside a word. Mapped lookalikes also fold when accented. | Core installation. |
+| `exact` | Normalized verbatim duplicates. Invisible marks, unusual spaces, typographic and script-specific punctuation (curly quotes, guillemets, dashes and the minus sign, Arabic and CJK commas and full stops, the Arabic question mark and decimal and thousands separators, ornate, white, double angle and tortoise shell brackets, colon, asterisk, caret, tilde, plus, minus, arrowhead, reversed question mark, low comma quotation ornament, spacing acute, solidus, reverse solidus and vertical line lookalikes), mapped lookalike letters (including Latin small capitals, Coptic, Lisu and negative circled letters), decoration marks (Arabic tatweel and harakat, combining overlays, underlines and enclosures), and decimal digits in any script fold, including when the same mark appears between words and inside a word. Mapped lookalikes also fold when accented. | Core installation. |
 | `ngram` | Shared word passages, with 13-word grams by default. Mixed separators are resolved on either side of a pair, including next to changed words. Grams that appear in too many training rows are dropped. The score is the fraction of evaluation windows that share a retained gram, and an incomplete overlap stays below 1. | Core installation. |
 | `fuzzy` | Near-duplicates using MinHash Jaccard estimates, including texts with mixed separators and substantive edits. | Core installation. |
 | `semantic` | Similar meaning using normalized sentence embeddings and FAISS search. A verbatim passage of at least six model tokens and two lexical words inside a longer document scores 0.9999. One inserted, substituted, or swapped word, an interior deletion, and a passage split into pieces of at least two words stay at or above the threshold up to that cap. The same cap applies to exchanged blocks and passages with brackets, a short trailing comment, or a changed underscore separator. A score of 1.0 means the passages agree. | `semantic` extra. |
@@ -313,7 +313,7 @@ stand-ins. It does not measure contamination against the actual public benchmark
 
 ### Flexible inputs
 
-Inputs can be string lists, row dictionaries, pandas DataFrames, CSV or JSONL
+Inputs can be string lists, row dictionaries, pandas DataFrames, CSV, JSONL, or JSON
 paths, Hugging Face Dataset objects, or dataset names with the `hf` extra.
 
 ```python

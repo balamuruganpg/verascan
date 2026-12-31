@@ -314,8 +314,8 @@ def main(
 
 @app.command()
 def check(
-    train: str = typer.Option(..., "--train", "-t", help="Path to training data (CSV or JSONL)."),
-    eval: str = typer.Option(..., "--eval", "-e", help="Path to evaluation data (CSV or JSONL)."),
+    train: str = typer.Option(..., "--train", "-t", help="Path to training data (CSV, JSONL, or JSON)."),
+    eval: str = typer.Option(..., "--eval", "-e", help="Path to evaluation data (CSV, JSONL, or JSON)."),
     methods: str = typer.Option(
         "exact,fuzzy",
         "--methods",
@@ -555,7 +555,7 @@ def _round_eval_ratio(ratio: Decimal, rows: int) -> int:
 
 @app.command()
 def split(
-    input: str = typer.Option(..., "--input", "-i", help="Path to input dataset (CSV or JSONL)."),
+    input: str = typer.Option(..., "--input", "-i", help="Path to input dataset (CSV, JSONL, or JSON)."),
     eval_size: str = typer.Option(
         "0.2", "--eval-size", help="Evaluation ratio (e.g. 1.0) or integer row count (e.g. 1)."
     ),
@@ -620,7 +620,7 @@ def split(
 
 @app.command()
 def audit(
-    train: str = typer.Option(..., "--train", "-t", help="Path to training data (CSV or JSONL)."),
+    train: str = typer.Option(..., "--train", "-t", help="Path to training data (CSV, JSONL, or JSON)."),
     benchmarks: str = typer.Option(
         "mmlu,gsm8k,humaneval",
         "--benchmarks",

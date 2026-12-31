@@ -9,6 +9,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.37] - 2026-12-31
+
+### Fixed
+
+- The spacing acute `´` (the Latin-1 apostrophe in `don´t`) and the small
+  tilde `˜` now read as `'` and `~`. NFKC turned each into a space and a
+  combining mark, which split the word, so they are mapped before NFKC.
+- More marks that NFKC leaves in place now fold to their ASCII mark: the
+  mathematical rising and falling diagonals `⟋` (`/`) and `⟍` (`\`), the
+  reversed tilde `∽` (`~`), and the vertical lines `∣` (divides) and `│`
+  (box drawing, and halfwidth `￨`, which NFKC turns into `│`) (`|`).
+- Before this, a row whose only change was one of these marks scanned Clean
+  on the default methods. A copy now matches on exact, fuzzy and n-gram, and
+  `split` keeps both spellings on one side.
+
+## [0.7.36] - 2026-12-31
+
+### Fixed
+
+- More marks that NFKC leaves in place now fold to their ASCII mark, so a
+  copy written with them matches on exact, fuzzy and n-gram, and `split`
+  keeps both spellings on one side: mathematical double angle brackets `⟪`
+  `⟫` (`<` `>`), the caret `‸` and caret insertion point `⁁` (`^`), the
+  reversed question mark `⸮` (`?`), the tortoise shell brackets `❲` `❳`,
+  `⟬` `⟭` and `⦗` `⦘` (`[` `]`), and the heavy low comma quotation
+  ornaments `❟` (`'`) and `❠` (`"`). Each is the partner of a mark that
+  already folded. Before this, a row whose only change was one of these
+  marks scanned Clean on the default methods.
+
+## [0.7.35] - 2026-12-31
+
+### Fixed
+
+- More marks that NFKC leaves in place now fold to their ASCII mark, so a
+  copy written with them matches on exact, fuzzy and n-gram, and `split`
+  keeps both spellings on one side: white curly brackets `⦃` `⦄` (`{` `}`),
+  modifier letter arrowheads `˂` `˃` (`<` `>`), reverse solidus operator
+  `⧵` and big reverse solidus `⧹` (`\`), modifier letter plus `˖` (`+`)
+  and minus `˗` (`-`), and modifier letter raised colon `˸` and Hebrew sof
+  pasuq `׃` (`:`). Each is the partner of a mark that already folded. Before
+  this, a row whose only change was one of these marks scanned Clean on the
+  default methods. A number written with `˗` keeps its sign.
+
+## [0.7.34] - 2026-12-31
+
+### Fixed
+
+- More marks that NFKC leaves in place now fold to their ASCII mark, so a
+  copy written with them matches on exact, fuzzy and n-gram, and `split`
+  keeps both spellings on one side: Arabic question mark `؟` (`?`), Arabic
+  decimal separator `٫` (`.`) and thousands separator `٬` (`,`), Arabic
+  five pointed star `٭` (`*`), and modifier letter circumflex `ˆ` (cp1252
+  0x88) and up arrowhead `˄` (`^`). Before this, a row whose only change was
+  one of these marks scanned Clean on the default methods. An Arabic-Indic
+  number such as `٣٫١٤` now matches `3.14`; the decimal and thousands
+  separators stay distinct from each other.
+
+## [0.7.33] - 2026-12-31
+
+### Fixed
+
+- More punctuation lookalikes that NFKC leaves in place now fold to their
+  ASCII mark, so a copy written with them matches on exact, fuzzy and
+  n-gram, and `split` keeps both spellings on one side: minus sign `−` and
+  hyphen bullet `⁃` (`-`), Armenian full stop `։`, ratio `∶` and modifier
+  letter colon `꞉` (`:`), asterisk operator `∗` and low asterisk `⁎`
+  (`*`), tilde operator `∼`, wave dash `〜` and swung dash `⁓` (`~`),
+  Hebrew geresh `׳` and Armenian apostrophe `՚` (`'`), Hebrew gershayim
+  `״` (`"`), and set minus `∖` (`\`). Before this a row whose only change
+  was one of these marks scanned Clean on every core method. A minus-sign
+  number keeps its sign (`−25` reads as `-25`, not `25`).
+
+## [0.7.32] - 2026-12-31
+
+### Fixed
+
+- `audit` (CLI and API) rejects a train config (`--config`, `config=`,
+  `train_config=`) when the train source is a local file, the same way
+  `check --config` and the audit train split already do. Before this the
+  config was silently ignored and the local audit exited 0.
+- A relative path with a trailing space or dot (`'train.jsonl '`,
+  `'train.jsonl.'`) is classified as a local file and fails with
+  `Not a data file`, instead of being handed to Hugging Face
+  `load_dataset` as a dataset name.
+- An empty output path (`--output ''`, `--output-cleaned ''`,
+  `--output-train ''`, `--output-eval ''`, and the same in `split()`)
+  is rejected before the scan. Before this it was treated as omitted, so
+  the command exited 0 and wrote nothing.
+- CLI help, the README and the `check()` docstring list `.json` among
+  the accepted file inputs.
+
 ## [0.7.31] - 2026-12-30
 
 ### Fixed

@@ -423,7 +423,10 @@ def _is_file_path_syntax(source: str) -> bool:
     p = Path(source)
     if source.startswith(("./", ".\\", "../", "..\\", "/", "\\")) or p.is_absolute():
         return True
-    return p.suffix.lower() in {".csv", ".jsonl", ".json", ".tsv", ".parquet", ".txt"}
+    # Hugging Face names never end in a space or dot, so a mistyped
+    # 'train.jsonl ' or 'train.jsonl.' is a missing local file, not a dataset.
+    suffix = Path(source.rstrip(" .")).suffix.lower()
+    return suffix in {".csv", ".jsonl", ".json", ".tsv", ".parquet", ".txt"}
 
 
 def is_local_source(source: str) -> bool:
@@ -626,6 +629,11 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
 
 def validate_output_paths(inputs: Iterable[object], outputs: dict[str, str | None]) -> None:
     """Reject colliding files and directory requirements before writing."""
+    for option, output in outputs.items():
+        # An empty path is not "omitted": fail closed instead of writing nothing.
+        # --output-json keeps its pinned "must end in .json" error for ''.
+        if isinstance(output, str) and not output and option != "--output-json":
+            raise ValueError(f"{option} path must not be empty.")
     if not any(outputs.values()):
         return
     sources = [
