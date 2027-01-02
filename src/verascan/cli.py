@@ -454,6 +454,10 @@ def gpu(
             raise ValueError("GPU report output must end in .pdf, .json, or .html.")
         validate_output_paths((train,), {"--output": output, "--output-json": output_json})
         _require_json_sidecar_suffix(output_json)
+        if train_split is not None and is_local_source(train):
+            raise ValueError("--train-split requires a Hugging Face dataset name for --train.")
+        if config is not None and is_local_source(train):
+            raise ValueError("--config requires a Hugging Face dataset name for --train.")
         info = cuda_info(device)
         typer.echo(
             f"CUDA device: {info['name']} ({info['device']}); runtime {info['cuda_version']}"

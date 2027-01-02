@@ -14,7 +14,12 @@ from tqdm import tqdm
 
 from verascan.audit import AuditReport
 from verascan.benchmarks import load_benchmark, normalize_benchmarks
-from verascan.loaders import DataInput, load_eval_payload, load_texts
+from verascan.loaders import (
+    DataInput,
+    load_eval_payload,
+    load_texts,
+    require_hf_dataset_name,
+)
 from verascan.report import (
     MatchRecord,
     binary64_cutoff,
@@ -303,6 +308,10 @@ def gpu_audit(
     max_eval = int(max_eval) if max_eval is not None else None
     validate_similarity_threshold(threshold, "threshold")
     normalized = normalize_benchmarks(benchmarks)
+    # A local or in-memory train set would silently ignore these (even a
+    # ``train[:N]`` bound), so reject them before probing CUDA.
+    require_hf_dataset_name("train_split", train_split, train, "train")
+    require_hf_dataset_name("config", config, train, "train")
     info = cuda_info(device)
 
     effective_train_split = train_split or "train"

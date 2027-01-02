@@ -434,6 +434,21 @@ def is_local_source(source: str) -> bool:
     return _is_file_path_syntax(source) or os.path.lexists(source)
 
 
+def is_hf_dataset_name(source: object) -> bool:
+    """Whether *source* loads by name from Hugging Face, where split and config apply.
+
+    Mirrors :func:`load_eval_payload`: files, lists, DataFrames and Dataset
+    objects never read a split or config, so passing one would be ignored.
+    """
+    return isinstance(source, (str, os.PathLike)) and not is_local_source(str(source))
+
+
+def require_hf_dataset_name(option: str, value: object, source: object, role: str) -> None:
+    """Reject a split or config that the *role* source would silently ignore."""
+    if value is not None and not is_hf_dataset_name(source):
+        raise ValueError(f"{option} requires a Hugging Face dataset name for {role}.")
+
+
 def _process_hf_dataset(ds: Any, column: str) -> LoadedEval:
     """Extract texts and tabular records from a Hugging Face Dataset or DatasetDict."""
     if hasattr(ds, "keys") and not hasattr(ds, "column_names"):

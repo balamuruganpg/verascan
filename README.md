@@ -336,6 +336,10 @@ audit_report = verascan.audit(
 )
 ```
 
+Splits and configs (`split`, `train_split`, `eval_split`, `config`, `train_config`,
+`eval_config`) apply only to dataset names. Passing one with a local file or in-memory
+data raises `ValueError` instead of scanning every row.
+
 ### Build splits while filtering overlap
 
 ```python

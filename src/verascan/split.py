@@ -24,6 +24,7 @@ from verascan.loaders import (
     _commit_dataset_text,
     _render_dataset_rows,
     load_eval_payload,
+    require_hf_dataset_name,
     validate_output_paths,
 )
 from verascan.report import (
@@ -167,6 +168,9 @@ def split(
     """
     methods_list = _validate_methods(methods)
     validate_output_paths((data,), {"--output-train": output_train, "--output-eval": output_eval})
+    # A local or in-memory dataset would silently ignore these.
+    require_hf_dataset_name("split", split, data, "data")
+    require_hf_dataset_name("config", config, data, "data")
     payload = load_eval_payload(data, column=column, split=split, config=config)
     train, evaluation, _ = _split_loaded(
         payload,

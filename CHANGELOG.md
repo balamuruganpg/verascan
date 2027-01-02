@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.38] - 2027-01-02
+
+### Fixed
+
+- `check()`, `split()`, `gpu_audit()` and `verascan gpu` reject a Hugging
+  Face split or config when the source it applies to is a local file or
+  in-memory data (list, DataFrame, Dataset object). Before this the option
+  was silently ignored, so a bound such as `split="train[:1]"` or
+  `--train-split train[:1]` still scanned every row. This is the same check
+  `check` (CLI) and `audit` already make.
+  - `check()`: `train_split` / `split` / `train_config` need a dataset-name
+    train, and `eval_split` / `eval_config` a dataset-name eval. A shared
+    `config` is rejected only when it reaches neither side.
+  - `split()`: `split` / `config` need a dataset-name `data`.
+  - `gpu_audit()` / `verascan gpu`: `train_split` / `--train-split` and
+    `config` / `--config` need a dataset-name train. The CLI reports this
+    before it probes CUDA.
+- Dataset names still receive both options unchanged.
+
 ## [0.7.37] - 2026-12-31
 
 ### Fixed

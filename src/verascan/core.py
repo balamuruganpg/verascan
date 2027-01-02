@@ -8,7 +8,13 @@ from dataclasses import replace
 from verascan.engines.exact import find_exact_matches
 from verascan.engines.fuzzy import find_fuzzy_matches
 from verascan.engines.ngram import find_ngram_matches
-from verascan.loaders import DataInput, load_eval_payload, load_texts
+from verascan.loaders import (
+    DataInput,
+    is_hf_dataset_name,
+    load_eval_payload,
+    load_texts,
+    require_hf_dataset_name,
+)
 from verascan.report import (
     ContaminationReport,
     MatchRecord,
@@ -107,6 +113,19 @@ def check(
     effective_train_split = train_split if train_split is not None else split
     effective_train_config = train_config if train_config is not None else config
     effective_eval_config = eval_config if eval_config is not None else config
+
+    # Local files and in-memory data never read a split or config. Fail
+    # before loading instead of scanning rows the caller meant to exclude.
+    train_option = "train_split" if train_split is not None else "split"
+    require_hf_dataset_name(train_option, effective_train_split, train, "train")
+    require_hf_dataset_name("eval_split", eval_split, eval, "eval")
+    require_hf_dataset_name("train_config", train_config, train, "train")
+    require_hf_dataset_name("eval_config", eval_config, eval, "eval")
+    if config is not None and not (
+        (train_config is None and is_hf_dataset_name(train))
+        or (eval_config is None and is_hf_dataset_name(eval))
+    ):
+        raise ValueError("config requires a Hugging Face dataset name for train or eval.")
 
     text_column = column if eval_column is None else eval_column
     train_texts = load_texts(
